@@ -1,0 +1,290 @@
+// Package term runs interactive shells inside the sidecar: each workspace
+// gets its own shell (spawned lazily in that workspace's directory) rendered
+// through Charm's virtual terminal, so switching workspaces switches shells
+// instead of typing `cd` into whatever is running.
+package term
+
+import (
+	"errors"
+	"os"
+	"os/exec"
+	"strings"
+	"sync"
+	"syscall"
+
+	"github.com/charmbracelet/x/ansi"
+	"github.com/charmbracelet/x/vt"
+	"github.com/creack/pty"
+)
+
+// Session is one shell in one pty, mirrored into an emulator.
+type Session struct {
+	Dir string
+
+	titleMu sync.Mutex
+	title   string
+
+	mu     sync.Mutex
+	em     *vt.Emulator
+	pty    *os.File
+	cmd    *exec.Cmd
+	w, h   int
+	closed bool
+	exited bool
+	err    error
+	notify func()
+}
+
+// Start spawns the user's shell in dir with a w×h terminal. notify is called
+// (from a background goroutine) whenever the screen changed.
+func Start(dir string, w, h int, notify func()) (*Session, error) {
+	if w < 2 || h < 1 {
+		return nil, errors.New("terminal too small")
+	}
+	shell := os.Getenv("SHELL")
+	if shell == "" {
+		shell = "/bin/sh"
+	}
+	cmd := exec.Command(shell, "-l")
+	cmd.Dir = dir
+	cmd.Env = append(os.Environ(), "TERM=xterm-256color", "COLORTERM=truecolor", "HERD_SIDECAR=1")
+	// Drop herdr's pane identity: this shell is not one of herdr's panes.
+	cmd.Env = withoutPrefix(cmd.Env, "HERDR_")
+	f, err := pty.StartWithSize(cmd, &pty.Winsize{Cols: uint16(w), Rows: uint16(h)})
+	if err != nil {
+		return nil, err
+	}
+	s := &Session{Dir: dir, em: vt.NewEmulator(w, h), pty: f, cmd: cmd, w: w, h: h, notify: notify}
+	// Callbacks run inside em.Write (under mu), so they must not take mu.
+	s.em.SetCallbacks(vt.Callbacks{
+		Title: func(t string) {
+			s.titleMu.Lock()
+			s.title = t
+			s.titleMu.Unlock()
+		},
+	})
+	go s.pump()
+	go s.drainResponses()
+	go func() {
+		err := cmd.Wait()
+		s.mu.Lock()
+		s.exited = true
+		s.err = err
+		s.mu.Unlock()
+		if s.notify != nil {
+			s.notify()
+		}
+	}()
+	return s, nil
+}
+
+func withoutPrefix(env []string, prefix string) []string {
+	out := env[:0:0]
+	for _, e := range env {
+		if !strings.HasPrefix(e, prefix) {
+			out = append(out, e)
+		}
+	}
+	return out
+}
+
+// drainResponses forwards what the emulator itself wants to send to the
+// application (answers to cursor-position or device-attribute queries,
+// paste bytes) into the pty. Without this the emulator's write side blocks.
+func (s *Session) drainResponses() {
+	buf := make([]byte, 4096)
+	for {
+		n, err := s.em.Read(buf)
+		if n > 0 {
+			if _, werr := s.pty.Write(buf[:n]); werr != nil {
+				return
+			}
+		}
+		if err != nil {
+			return
+		}
+	}
+}
+
+// pump copies pty output into the emulator.
+func (s *Session) pump() {
+	buf := make([]byte, 32*1024)
+	for {
+		n, err := s.pty.Read(buf)
+		if n > 0 {
+			s.mu.Lock()
+			_, _ = s.em.Write(buf[:n])
+			s.mu.Unlock()
+			if s.notify != nil {
+				s.notify()
+			}
+		}
+		if err != nil {
+			return
+		}
+	}
+}
+
+// Write sends raw bytes (key presses) to the shell.
+func (s *Session) Write(p []byte) error {
+	s.mu.Lock()
+	closed := s.closed || s.exited
+	s.mu.Unlock()
+	if closed {
+		return errors.New("shell exited")
+	}
+	_, err := s.pty.Write(p)
+	return err
+}
+
+// Resize changes the terminal size on both sides.
+func (s *Session) Resize(w, h int) {
+	if w < 2 || h < 1 {
+		return
+	}
+	s.mu.Lock()
+	if s.w == w && s.h == h {
+		s.mu.Unlock()
+		return
+	}
+	s.w, s.h = w, h
+	s.em.Resize(w, h)
+	s.mu.Unlock()
+	_ = pty.Setsize(s.pty, &pty.Winsize{Cols: uint16(w), Rows: uint16(h)})
+}
+
+// Title is the title the shell last set (OSC 0/2), if any.
+func (s *Session) Title() string {
+	s.titleMu.Lock()
+	defer s.titleMu.Unlock()
+	return s.title
+}
+
+// Size returns the current terminal size.
+func (s *Session) Size() (int, int) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.w, s.h
+}
+
+// Exited reports whether the shell has ended.
+func (s *Session) Exited() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.exited
+}
+
+// Lines renders the screen as styled lines (exactly h of them). When cursor
+// is set the cell under the cursor is drawn in reverse video.
+func (s *Session) Lines(cursor bool) []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	raw := s.em.Render()
+	lines := strings.Split(raw, "\n")
+	for len(lines) < s.h {
+		lines = append(lines, "")
+	}
+	if len(lines) > s.h {
+		lines = lines[:s.h]
+	}
+	for i, l := range lines {
+		if strings.Contains(l, "\x1b[") {
+			lines[i] = l + "\x1b[0m"
+		}
+	}
+	if cursor && !s.exited {
+		pos := s.em.CursorPosition()
+		if pos.Y >= 0 && pos.Y < len(lines) && pos.X >= 0 && pos.X < s.w {
+			line := lines[pos.Y]
+			ch := " "
+			if c := s.em.CellAt(pos.X, pos.Y); c != nil && c.Content != "" {
+				ch = c.Content
+			}
+			left := ansi.Cut(line, 0, pos.X)
+			right := ansi.Cut(line, pos.X+1, s.w)
+			lines[pos.Y] = left + "\x1b[7m" + ch + "\x1b[0m" + right
+		}
+	}
+	return lines
+}
+
+// Close ends the shell.
+func (s *Session) Close() {
+	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		return
+	}
+	s.closed = true
+	s.mu.Unlock()
+	if s.cmd.Process != nil {
+		_ = s.cmd.Process.Signal(syscall.SIGHUP)
+	}
+	_ = s.pty.Close()
+	_ = s.em.Close()
+}
+
+// Manager keeps one Session per key (a workspace id).
+type Manager struct {
+	mu       sync.Mutex
+	sessions map[string]*Session
+	notify   func()
+}
+
+// NewManager returns an empty manager; notify fires on any screen change.
+func NewManager(notify func()) *Manager {
+	return &Manager{sessions: map[string]*Session{}, notify: notify}
+}
+
+// Get returns the session for key, or nil.
+func (m *Manager) Get(key string) *Session {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.sessions[key]
+}
+
+// Ensure returns the session for key, starting one in dir when needed (or
+// restarting an exited one).
+func (m *Manager) Ensure(key, dir string, w, h int) (*Session, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if s, ok := m.sessions[key]; ok && !s.Exited() {
+		s.Resize(w, h)
+		return s, nil
+	}
+	s, err := Start(dir, w, h, m.notify)
+	if err != nil {
+		return nil, err
+	}
+	m.sessions[key] = s
+	return s, nil
+}
+
+// Drop closes and forgets a session.
+func (m *Manager) Drop(key string) {
+	m.mu.Lock()
+	s, ok := m.sessions[key]
+	delete(m.sessions, key)
+	m.mu.Unlock()
+	if ok {
+		s.Close()
+	}
+}
+
+// Close ends every session.
+func (m *Manager) Close() {
+	m.mu.Lock()
+	all := m.sessions
+	m.sessions = map[string]*Session{}
+	m.mu.Unlock()
+	for _, s := range all {
+		s.Close()
+	}
+}
+
+// Len is the number of live sessions.
+func (m *Manager) Len() int {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return len(m.sessions)
+}

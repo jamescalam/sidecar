@@ -1,0 +1,33 @@
+id = "jamescalam.sidecar"
+name = "herd sidecar"
+version = "0.1.0"
+min_herdr_version = "0.8.0"
+platforms = ["macos", "linux"]
+description = "Management console for herdr in its own terminal window, linked to Neovim (neo-herdr.nvim)."
+
+# `herdr plugin install jamescalam/neo-herd-sidecar` builds the binary with the
+# Go toolchain on PATH and links it into ~/.local/bin. `plugin link` (local
+# checkouts) skips this — run `make install` yourself.
+[[build]]
+command = ["sh", "herdr/install.sh"]
+
+# No pane: the sidecar deliberately lives OUTSIDE herdr's layout (it spans
+# every workspace, owns its keys, and outlives the herdr client). Actions give
+# you a key inside herdr to summon or focus it.
+[[actions]]
+id = "open"
+title = "sidecar: open or focus the window"
+contexts = ["workspace", "pane"]
+command = ["sh", "herdr/action.sh", "open"]
+
+[[actions]]
+id = "attach"
+title = "sidecar: attach the focused agent in the sidecar window"
+contexts = ["pane"]
+command = ["sh", "herdr/action.sh", "attach"]
+
+[[actions]]
+id = "quit"
+title = "sidecar: quit the window"
+contexts = ["workspace", "pane"]
+command = ["sh", "herdr/action.sh", "quit"]
