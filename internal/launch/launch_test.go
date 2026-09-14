@@ -49,3 +49,13 @@ func TestIsDefaultShell(t *testing.T) {
 		t.Fatal("our command must not count as a default shell")
 	}
 }
+
+func TestWindowTitlesAreASCII(t *testing.T) {
+	for _, title := range []string{WindowTitle("nvim"), WindowTitle(""), HerdrWindowTitle("nvim")} {
+		for _, r := range title {
+			if r > 127 {
+				t.Fatalf("title %q contains non-ASCII %q; process matching runs in the C locale", title, r)
+			}
+		}
+	}
+}

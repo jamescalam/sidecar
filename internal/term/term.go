@@ -11,53 +11,67 @@ import (
 	"strings"
 	"sync"
 	"syscall"
+	"time"
 
 	"github.com/charmbracelet/x/ansi"
 	"github.com/charmbracelet/x/vt"
 	"github.com/creack/pty"
 
-	"github.com/jamescalam/neo-herd-sidecar/internal/launch"
+	"github.com/jamescalam/sidecar/internal/launch"
 )
 
 // Session is one shell in one pty, mirrored into an emulator.
 type Session struct {
-	Dir string
+	Dir  string
+	Argv []string
 
 	titleMu sync.Mutex
 	title   string
 
-	mu     sync.Mutex
-	em     *vt.Emulator
-	pty    *os.File
-	cmd    *exec.Cmd
-	w, h   int
-	offset int // lines scrolled into history (0 = live)
-	closed bool
-	exited bool
-	err    error
-	notify func()
+	mu       sync.Mutex
+	em       *vt.Emulator
+	pty      *os.File
+	cmd      *exec.Cmd
+	w, h     int
+	offset   int // lines scrolled into history (0 = live)
+	closed   bool
+	exited   bool
+	exitedAt time.Time
+	exitCode int
+	err      error
+	notify   func()
 }
 
-// Start spawns the user's shell in dir with a w×h terminal. notify is called
-// (from a background goroutine) whenever the screen changed.
+// Start spawns the user's login shell in dir with a w×h terminal. notify is
+// called (from a background goroutine) whenever the screen changed.
 func Start(dir string, w, h int, notify func()) (*Session, error) {
-	if w < 2 || h < 1 {
-		return nil, errors.New("terminal too small")
-	}
 	shell := os.Getenv("SHELL")
 	if shell == "" {
 		shell = "/bin/sh"
 	}
-	cmd := exec.Command(shell, "-l")
+	return StartCommand(dir, []string{shell, "-l"}, nil, w, h, notify)
+}
+
+// StartCommand spawns argv in dir inside a w×h terminal, with extra
+// environment entries (KEY=VALUE) on top of the sidecar's own.
+func StartCommand(dir string, argv []string, extraEnv []string, w, h int, notify func()) (*Session, error) {
+	if w < 2 || h < 1 {
+		return nil, errors.New("terminal too small")
+	}
+	if len(argv) == 0 {
+		return nil, errors.New("empty command")
+	}
+	cmd := exec.Command(argv[0], argv[1:]...)
 	cmd.Dir = dir
 	// Not a herdr pane, and not inside Neovim (whose VIMRUNTIME would break
 	// any Vim started here) — see launch.CleanEnv.
-	cmd.Env = append(launch.CleanEnv(), "TERM=xterm-256color", "COLORTERM=truecolor", "HERD_SIDECAR=1")
+	cmd.Env = append(launch.CleanEnv(), "TERM=xterm-256color", "COLORTERM=truecolor", "SIDECAR=1")
+	cmd.Env = append(cmd.Env, extraEnv...)
 	f, err := pty.StartWithSize(cmd, &pty.Winsize{Cols: uint16(w), Rows: uint16(h)})
 	if err != nil {
 		return nil, err
 	}
-	s := &Session{Dir: dir, em: vt.NewEmulator(w, h), pty: f, cmd: cmd, w: w, h: h, notify: notify}
+	s := &Session{Dir: dir, Argv: argv, em: vt.NewEmulator(w, h), pty: f, cmd: cmd, w: w, h: h, notify: notify}
 	// Callbacks run inside em.Write (under mu), so they must not take mu.
 	s.em.SetCallbacks(vt.Callbacks{
 		Title: func(t string) {
@@ -72,7 +86,11 @@ func Start(dir string, w, h int, notify func()) (*Session, error) {
 		err := cmd.Wait()
 		s.mu.Lock()
 		s.exited = true
+		s.exitedAt = time.Now()
 		s.err = err
+		if cmd.ProcessState != nil {
+			s.exitCode = cmd.ProcessState.ExitCode()
+		}
 		s.mu.Unlock()
 		if s.notify != nil {
 			s.notify()
@@ -159,6 +177,13 @@ func (s *Session) Size() (int, int) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.w, s.h
+}
+
+// ExitInfo reports the exit code and time once the process has ended.
+func (s *Session) ExitInfo() (code int, at time.Time, exited bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.exitCode, s.exitedAt, s.exited
 }
 
 // Exited reports whether the shell has ended.
@@ -252,6 +277,24 @@ func (m *Manager) Ensure(key, dir string, w, h int) (*Session, error) {
 		return s, nil
 	}
 	s, err := Start(dir, w, h, m.notify)
+	if err != nil {
+		return nil, err
+	}
+	m.sessions[key] = s
+	return s, nil
+}
+
+// EnsureCommand is Ensure for an arbitrary command: it returns the live
+// session for key, starting argv in dir when there is none (or the previous
+// one exited).
+func (m *Manager) EnsureCommand(key, dir string, argv, env []string, w, h int) (*Session, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if s, ok := m.sessions[key]; ok && !s.Exited() {
+		s.Resize(w, h)
+		return s, nil
+	}
+	s, err := StartCommand(dir, argv, env, w, h, m.notify)
 	if err != nil {
 		return nil, err
 	}

@@ -1,4 +1,4 @@
-// herd-sidecar is a management console for herdr that lives in its own
+// sidecar is a management console for herdr that lives in its own
 // terminal window, links to Neovim, and hands the terminal to herdr's own
 // client when you want to look at an agent.
 package main
@@ -18,32 +18,34 @@ import (
 
 	tea "github.com/charmbracelet/bubbletea"
 
-	"github.com/jamescalam/neo-herd-sidecar/internal/config"
-	"github.com/jamescalam/neo-herd-sidecar/internal/herdr"
-	"github.com/jamescalam/neo-herd-sidecar/internal/launch"
-	"github.com/jamescalam/neo-herd-sidecar/internal/presence"
-	"github.com/jamescalam/neo-herd-sidecar/internal/state"
-	"github.com/jamescalam/neo-herd-sidecar/internal/tui"
+	"github.com/jamescalam/sidecar/internal/config"
+	"github.com/jamescalam/sidecar/internal/herdr"
+	"github.com/jamescalam/sidecar/internal/launch"
+	"github.com/jamescalam/sidecar/internal/presence"
+	"github.com/jamescalam/sidecar/internal/state"
+	"github.com/jamescalam/sidecar/internal/tui"
 )
 
 // version is stamped by the build (-ldflags "-X main.version=…").
 var version = "dev"
 
 func usage() {
-	fmt.Fprint(os.Stderr, `herd-sidecar — herdr management console with Neovim linkage
+	fmt.Fprint(os.Stderr, `sidecar — herdr management console with Neovim linkage
 
 Usage:
-  herd-sidecar [tui] [--session S] [--socket P] [--cwd-sync focus|reorder|both|off]
+  sidecar [tui] [--session S] [--socket P] [--cwd-sync focus|reorder|both|off]
                      [--herdr-window auto|on|off] [--auto-workspace=false] [--agent claude]
                      [--no-shell] [--no-mouse] [--config FILE]
-  herd-sidecar config [--print | --path]       show the layout config in use / the default
-  herd-sidecar open   [--session S] [--terminal ghostty|kitty|wezterm|alacritty|"<cmd {cmd}>"]
-  herd-sidecar presence [--session S] [--json] [--wait SECONDS]
-  herd-sidecar focus-cwd DIR [--session S] [--mode focus|reorder|both]
-  herd-sidecar send --target AGENT [--file F | --text T] [--session S]
-  herd-sidecar attach AGENT [--session S]      ask the open sidecar to attach
-  herd-sidecar select AGENT | herdr | quit | refresh   other one-shot requests
-  herd-sidecar version
+  sidecar config [--print | --path]       show the layout config in use / the default
+  sidecar extensions                          list extensions (herdr, neoherdr) and their state
+  sidecar install <ext>… | uninstall <ext>…    switch extensions on/off in the config
+  sidecar open   [--session S] [--terminal ghostty|kitty|wezterm|alacritty|"<cmd {cmd}>"]
+  sidecar presence [--session S] [--json] [--wait SECONDS]
+  sidecar focus-cwd DIR [--session S] [--mode focus|reorder|both]
+  sidecar send --target AGENT [--file F | --text T] [--session S]
+  sidecar attach AGENT [--session S]      ask the open sidecar to attach
+  sidecar select AGENT | herdr | quit | refresh   other one-shot requests
+  sidecar version
 
 Common flags:
   --session S     herdr session (default: $HERDR_SESSION, else herdr's default)
@@ -73,10 +75,16 @@ func main() {
 		code = runSend(args)
 	case "attach", "select", "focus", "herdr", "quit", "refresh":
 		code = runForward(cmd, args)
+	case "install":
+		code = runInstall(args, true)
+	case "uninstall", "remove":
+		code = runInstall(args, false)
+	case "extensions", "ext":
+		code = runExtensions(args)
 	case "config":
 		code = runConfig(args)
 	case "version", "--version", "-V":
-		fmt.Println("herd-sidecar", version)
+		fmt.Println("sidecar", version)
 	case "help", "--help", "-h":
 		usage()
 	default:
@@ -91,12 +99,35 @@ type common struct {
 	session string
 	socket  string
 	herdr   string
+	config  string
 }
 
 func addCommon(fs *flag.FlagSet, c *common) {
-	fs.StringVar(&c.session, "session", os.Getenv("HERDR_SESSION"), "herdr session name")
+	fs.StringVar(&c.session, "session", "", "herdr session name (default: [extensions.herdr] session, else $HERDR_SESSION)")
 	fs.StringVar(&c.socket, "socket", "", "herdr socket path")
 	fs.StringVar(&c.herdr, "herdr", "herdr", "herdr binary")
+	fs.StringVar(&c.config, "config", "", "config file (default: $"+config.EnvConfig+", else ~/.config/"+config.AppName+"/config.toml)")
+}
+
+// resolveSession settles the herdr session every subcommand uses: the
+// --session flag, else the config's [extensions.herdr] session, else
+// $HERDR_SESSION. Every command must agree, or presence sockets and windows
+// end up split across sessions.
+func (c *common) resolveSession(fs *flag.FlagSet) {
+	set := false
+	fs.Visit(func(f *flag.Flag) {
+		if f.Name == "session" {
+			set = true
+		}
+	})
+	if set {
+		return
+	}
+	if ui, err := config.Load(config.Path(c.config)); err == nil && ui.Enabled("herdr") && ui.Ext("herdr").Session != "" {
+		c.session = ui.Ext("herdr").Session
+		return
+	}
+	c.session = os.Getenv("HERDR_SESSION")
 }
 
 func runTUI(args []string) int {
@@ -112,14 +143,34 @@ func runTUI(args []string) int {
 	noShell := fs.Bool("no-shell", false, "hide the shell panel (one shell per workspace)")
 	autoWS := fs.Bool("auto-workspace", true, "create a workspace + agent when nvim opens a git project without one")
 	agentKind := fs.String("agent", "claude", "agent kind for workspaces the sidecar creates")
-	cfgPath := fs.String("config", "", "layout config (default: $"+config.EnvConfig+", else ~/.config/"+config.AppName+"/config.toml)")
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
-	ui, err := config.Load(config.Path(*cfgPath))
+	c.resolveSession(fs)
+	ui, err := config.Load(config.Path(c.config))
 	if err != nil {
-		fmt.Fprintln(os.Stderr, "herd-sidecar: config:", err)
+		fmt.Fprintln(os.Stderr, "sidecar: config:", err)
 		return 2
+	}
+	// Extension settings from the config are the defaults; a flag given on
+	// the command line wins.
+	set := map[string]bool{}
+	fs.Visit(func(f *flag.Flag) { set[f.Name] = true })
+	if h := ui.Ext("herdr"); ui.Enabled("herdr") {
+		if !set["herdr-window"] {
+			*herdrWin = h.Window
+		}
+	}
+	if n := ui.Ext("neoherdr"); ui.Enabled("neoherdr") {
+		if !set["cwd-sync"] {
+			*cwdSync = n.CwdSync
+		}
+		if !set["auto-workspace"] {
+			*autoWS = n.AutoWorkspace
+		}
+		if !set["agent"] {
+			*agentKind = n.Agent
+		}
 	}
 	switch *herdrWin {
 	case "auto", "on", "off":
@@ -144,7 +195,18 @@ func runTUI(args []string) int {
 		opts = append(opts, tea.WithMouseCellMotion())
 	}
 	p := tea.NewProgram(m, opts...)
-	m.StartPresence(p)
+	if pid, err := m.StartPresence(p); err != nil {
+		// Another sidecar already owns this session: never show a second
+		// window. Bring the existing one forward and leave.
+		m.Close()
+		if pid != 0 {
+			_ = launch.Focus(pid)
+			fmt.Fprintf(os.Stderr, "sidecar: another sidecar is running for this session (pid %d); focused it\n", pid)
+		} else {
+			fmt.Fprintln(os.Stderr, "sidecar:", err)
+		}
+		return 0
+	}
 	defer m.Close()
 	// A closed terminal window sends SIGHUP; make sure the presence socket and
 	// state file go away instead of lingering as stale files.
@@ -156,7 +218,7 @@ func runTUI(args []string) int {
 		os.Exit(0)
 	}()
 	if _, err := p.Run(); err != nil {
-		fmt.Fprintln(os.Stderr, "herd-sidecar:", err)
+		fmt.Fprintln(os.Stderr, "sidecar:", err)
 		return 1
 	}
 	return 0
@@ -185,7 +247,7 @@ func runConfig(args []string) int {
 			return 1
 		}
 		if !c.FromFile {
-			fmt.Printf("%s: not found — using the built-in layout (`herd-sidecar config --print > %s` to start one)\n", p, p)
+			fmt.Printf("%s: not found — using the built-in layout (`sidecar config --print > %s` to start one)\n", p, p)
 			return 0
 		}
 		leaves := c.Tree.Leaves(c.Tree.Root)
@@ -211,6 +273,7 @@ func runOpen(args []string) int {
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
+	c.resolveSession(fs)
 	if info, running := presence.Status(c.session); running && *focusOnly {
 		if err := launch.Focus(info.PID); err != nil {
 			fmt.Fprintf(os.Stderr, "sidecar already open (pid %d); could not focus it: %v\n", info.PID, err)
@@ -219,13 +282,17 @@ func runOpen(args []string) int {
 		fmt.Printf("focused sidecar (pid %d)\n", info.PID)
 		return 0
 	}
+	_ = focusOnly
 	self, err := os.Executable()
 	if err != nil {
-		self = "herd-sidecar"
+		self = "sidecar"
 	}
 	argv := []string{self, "tui"}
 	if c.session != "" {
 		argv = append(argv, "--session", c.session)
+	}
+	if c.config != "" {
+		argv = append(argv, "--config", c.config)
 	}
 	if c.socket != "" {
 		argv = append(argv, "--socket", c.socket)
@@ -249,29 +316,87 @@ func runOpen(args []string) int {
 		argv = append(argv, "--agent", *agentKind)
 	}
 	title := launch.WindowTitle(c.session)
-	// Launch, then wait for the presence socket. A terminal instance that is
-	// still shutting down can swallow a launch (no surface appears), so one
-	// retry is worth it before reporting failure.
-	for attempt := 1; attempt <= 2; attempt++ {
-		if err := launch.Open(argv, launch.Options{Terminal: *term, Title: title}); err != nil {
-			fmt.Fprintln(os.Stderr, "open:", err)
-			return 1
+	// Only one launch at a time: a lock file serializes concurrent `open`
+	// calls (two <leader>hd presses, nvim plus a herdr action), and a launch
+	// is never repeated while a sidecar process for the session exists.
+	unlock, held := launchLock(c.session)
+	if !held {
+		fmt.Println("a sidecar launch is already in progress; waiting for it")
+		if info, ok := waitPresence(c.session, 15*time.Second); ok {
+			_ = launch.Focus(info.PID)
+			fmt.Printf("sidecar open (pid %d)\n", info.PID)
+			return 0
 		}
-		deadline := time.Now().Add(7 * time.Second)
-		for time.Now().Before(deadline) {
-			if info, running := presence.Status(c.session); running {
-				time.Sleep(1500 * time.Millisecond) // let the surface pruner finish
-				fmt.Printf("sidecar open (pid %d)\n", info.PID)
-				return 0
-			}
-			time.Sleep(200 * time.Millisecond)
-		}
-		if attempt == 1 {
-			fmt.Fprintln(os.Stderr, "sidecar did not answer; launching again")
-		}
+		fmt.Fprintln(os.Stderr, "the other launch never answered")
+		return 1
 	}
-	fmt.Fprintln(os.Stderr, "sidecar launched twice but never answered on its presence socket")
+	defer unlock()
+	if info, running := presence.Status(c.session); running {
+		_ = launch.Focus(info.PID)
+		fmt.Printf("focused sidecar (pid %d)\n", info.PID)
+		return 0
+	}
+	if err := launch.Open(argv, launch.Options{Terminal: *term, Title: title}); err != nil {
+		fmt.Fprintln(os.Stderr, "open:", err)
+		return 1
+	}
+	if info, ok := waitPresence(c.session, 12*time.Second); ok {
+		time.Sleep(1500 * time.Millisecond) // let the surface pruner finish
+		fmt.Printf("sidecar open (pid %d)\n", info.PID)
+		return 0
+	}
+	if launch.SidecarRunning(c.session) {
+		fmt.Println("sidecar is starting (slow shell?); not launching another")
+		return 0
+	}
+	// Nothing came up at all (a terminal launch swallowed by a dying instance):
+	// one more try.
+	fmt.Fprintln(os.Stderr, "no sidecar appeared; launching again")
+	if err := launch.Open(argv, launch.Options{Terminal: *term, Title: title}); err != nil {
+		fmt.Fprintln(os.Stderr, "open:", err)
+		return 1
+	}
+	if info, ok := waitPresence(c.session, 12*time.Second); ok {
+		fmt.Printf("sidecar open (pid %d)\n", info.PID)
+		return 0
+	}
+	fmt.Fprintln(os.Stderr, "sidecar launched but never answered on its presence socket")
 	return 1
+}
+
+// waitPresence polls the presence state until a sidecar answers.
+func waitPresence(session string, d time.Duration) (presence.Info, bool) {
+	deadline := time.Now().Add(d)
+	for time.Now().Before(deadline) {
+		if info, running := presence.Status(session); running {
+			return info, true
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
+	return presence.Info{}, false
+}
+
+// launchLock takes the per-session launch lock. held is false when another
+// launch (younger than 30s) holds it. Stale locks are reclaimed.
+func launchLock(session string) (unlock func(), held bool) {
+	name := session
+	if name == "" {
+		name = "default"
+	}
+	path := filepath.Join(presence.Dir(), name+".launch.lock")
+	_ = os.MkdirAll(presence.Dir(), 0o700)
+	if st, err := os.Stat(path); err == nil {
+		if time.Since(st.ModTime()) < 30*time.Second {
+			return func() {}, false
+		}
+		_ = os.Remove(path)
+	}
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+	if err != nil {
+		return func() {}, false
+	}
+	f.Close()
+	return func() { _ = os.Remove(path) }, true
 }
 
 func runPresence(args []string) int {
@@ -283,6 +408,7 @@ func runPresence(args []string) int {
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
+	c.resolveSession(fs)
 	deadline := time.Now().Add(time.Duration(*wait * float64(time.Second)))
 	for {
 		info, running := presence.Status(c.session)
@@ -340,6 +466,7 @@ func runFocusCwd(args []string) int {
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
+	c.resolveSession(fs)
 	dir := fs.Arg(0)
 	if dir == "" {
 		dir, _ = os.Getwd()
@@ -404,6 +531,7 @@ func runSend(args []string) int {
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
+	c.resolveSession(fs)
 	if *target == "" {
 		fmt.Fprintln(os.Stderr, "--target is required")
 		return 2
@@ -463,6 +591,7 @@ func runForward(kind string, args []string) int {
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
+	c.resolveSession(fs)
 	arg := fs.Arg(0)
 	k, err := presence.Dial(c.session)
 	if err != nil {

@@ -3,7 +3,7 @@ package tui
 import (
 	"os"
 
-	"github.com/jamescalam/neo-herd-sidecar/internal/presence"
+	"github.com/jamescalam/sidecar/internal/presence"
 )
 
 // summary builds the compact state pushed to presence clients.

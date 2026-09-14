@@ -9,11 +9,11 @@ import (
 
 	tea "github.com/charmbracelet/bubbletea"
 
-	"github.com/jamescalam/neo-herd-sidecar/internal/herdr"
-	"github.com/jamescalam/neo-herd-sidecar/internal/launch"
-	"github.com/jamescalam/neo-herd-sidecar/internal/presence"
-	"github.com/jamescalam/neo-herd-sidecar/internal/state"
-	"github.com/jamescalam/neo-herd-sidecar/internal/term"
+	"github.com/jamescalam/sidecar/internal/herdr"
+	"github.com/jamescalam/sidecar/internal/launch"
+	"github.com/jamescalam/sidecar/internal/presence"
+	"github.com/jamescalam/sidecar/internal/state"
+	"github.com/jamescalam/sidecar/internal/term"
 )
 
 // Update is the Bubble Tea message loop. It wraps update so a state change
@@ -51,7 +51,7 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			cmds = append(cmds, m.gitCmd(m.gitDir))
 		}
 		// Artifacts: scan one changed agent per tick.
-		if m.st.Connected && !m.artBusy && !m.inExec {
+		if m.herdrOn() && m.st.Connected && !m.artBusy && !m.inExec {
 			if p := m.nextArtScan(); p != nil {
 				m.artBusy = true
 				m.artScanAt[p.PaneID] = m.now
@@ -59,11 +59,12 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 		}
 		m.syncTerm()
+		m.syncPrograms()
 		if m.termSel != nil && !m.termSelActive && m.now.After(m.termSelUntil) {
 			m.termSel = nil
 		}
 		// Backstop snapshot every 30s, and a reconnect probe when down.
-		if !m.refreshing && !m.inExec {
+		if m.herdrOn() && !m.refreshing && !m.inExec {
 			if !m.st.Connected && m.now.Second()%3 == 0 {
 				cmds = append(cmds, m.refreshCmd())
 				m.refreshing = true
@@ -115,6 +116,7 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.selectPane(m.cursorPaneID())
 		}
 		m.syncTerm()
+		m.syncPrograms()
 		m.markDirty()
 		return m, tea.Batch(m.titleCmd(), follow)
 
@@ -136,6 +138,7 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		m.rebuildRows()
 		m.syncTerm()
+		m.syncPrograms()
 		m.markDirty()
 		cmds = append(cmds, m.titleCmd())
 		return m, tea.Batch(cmds...)
@@ -190,6 +193,9 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case herdrWindowMsg:
 		m.herdrBusy = false
+		if msg.opened || (msg.err != nil && msg.pid == 0) {
+			m.herdrOpenedAt = time.Now()
+		}
 		if msg.err != nil {
 			m.flashMsg("herdr window: "+msg.err.Error(), state.LevelBad)
 			m.st.Log(state.LevelBad, "herdr window: "+msg.err.Error(), "", "")
@@ -317,12 +323,12 @@ func (m *Model) titleCmd() tea.Cmd {
 	if m.inExec {
 		return nil
 	}
-	title := "herd sidecar"
+	title := "sidecar"
 	c := m.st.Counts()
 	if n := c[herdr.StatusBlocked]; n > 0 {
-		title = fmt.Sprintf("◉ %d needs you · herd sidecar", n)
+		title = fmt.Sprintf("◉ %d needs you · sidecar", n)
 	} else if n := c[herdr.StatusWorking]; n > 0 {
-		title = fmt.Sprintf("● %d working · herd sidecar", n)
+		title = fmt.Sprintf("● %d working · sidecar", n)
 	}
 	if title == m.lastTitle {
 		return nil
@@ -362,6 +368,25 @@ func (m *Model) handlePresence(pm presenceMsg) tea.Cmd {
 	k := pm.conn
 	var cmds []tea.Cmd
 	switch msg.Type {
+	case "state?":
+		_ = k.Send(presence.Message{Type: "state", State: m.summary(), Ref: msg.ID})
+	case "herdr":
+		_ = k.Send(presence.Message{Type: "ack", Ref: msg.ID})
+		cmds = append(cmds, m.herdrWindowCmd(true))
+	case "quit":
+		_ = k.Send(presence.Message{Type: "ack", Ref: msg.ID})
+		m.st.Log(state.LevelNvim, "quit requested by "+nz(k.Client, "client"), "", "")
+		cmds = append(cmds, tea.Quit)
+	case "refresh":
+		_ = k.Send(presence.Message{Type: "ack", Ref: msg.ID})
+		m.refreshing = true
+		cmds = append(cmds, m.refreshCmd())
+	case "reload":
+		m.reloadConfig()
+		m.rebuildRows()
+		m.syncTerm()
+		m.syncPrograms()
+		_ = k.Send(presence.Message{Type: "ack", Ref: msg.ID})
 	case "hello":
 		m.nvimConns = m.srvClients("nvim")
 		m.st.Log(state.LevelNvim, fmt.Sprintf("%s connected (pid %d)", nz(msg.Client, "client"), msg.PID), "", "")
@@ -398,6 +423,25 @@ func (m *Model) handlePresence(pm presenceMsg) tea.Cmd {
 			v.Clients = 0
 			m.st.SetNvim(v)
 		}
+	case "view", "sent", "send", "attach", "select", "focus":
+		if !m.nvimOn() {
+			_ = k.Send(presence.Message{Type: "ack", Ref: msg.ID, Error: "neoherdr extension not installed (sidecar install neoherdr)"})
+			if msg.Type == "send" {
+				_ = k.Send(presence.Message{Type: "sent_result", Ref: msg.ID, OK: boolp(false), Error: "neoherdr extension not installed"})
+			}
+			break
+		}
+		cmds = append(cmds, m.handleNvimMessage(k, msg)...)
+	}
+	m.rebuildRows()
+	m.markDirty()
+	return tea.Batch(cmds...)
+}
+
+// handleNvimMessage handles the neoherdr extension's messages from Neovim.
+func (m *Model) handleNvimMessage(k *presence.Conn, msg presence.Message) []tea.Cmd {
+	var cmds []tea.Cmd
+	switch msg.Type {
 	case "view":
 		v := m.st.Nvim
 		v.Connected = true
@@ -485,23 +529,8 @@ func (m *Model) handlePresence(pm presenceMsg) tea.Cmd {
 		} else {
 			_ = k.Send(presence.Message{Type: "ack", Ref: msg.ID, Error: "no workspace matches"})
 		}
-	case "state?":
-		_ = k.Send(presence.Message{Type: "state", State: m.summary(), Ref: msg.ID})
-	case "herdr":
-		_ = k.Send(presence.Message{Type: "ack", Ref: msg.ID})
-		cmds = append(cmds, m.herdrWindowCmd(true))
-	case "quit":
-		_ = k.Send(presence.Message{Type: "ack", Ref: msg.ID})
-		m.st.Log(state.LevelNvim, "quit requested by "+nz(k.Client, "client"), "", "")
-		cmds = append(cmds, tea.Quit)
-	case "refresh":
-		_ = k.Send(presence.Message{Type: "ack", Ref: msg.ID})
-		m.refreshing = true
-		cmds = append(cmds, m.refreshCmd())
 	}
-	m.rebuildRows()
-	m.markDirty()
-	return tea.Batch(cmds...)
+	return cmds
 }
 
 type inboxMsg struct{ item state.InboxItem }
@@ -587,7 +616,7 @@ func (m *Model) pushSummary() {
 
 func (m *Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	key := msg.String()
-	if m.mode == modeList && m.panel == panelTerm {
+	if m.mode == modeList && (m.panel == panelTerm || m.panel == panelProgram) {
 		return m.keyTerm(msg)
 	}
 	if key == "ctrl+c" {
@@ -618,6 +647,13 @@ func (m *Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 
 func (m *Model) keyList(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	key := msg.String()
+	if !m.herdrOn() {
+		switch key {
+		case "H", "A", "S", "R", "n", "w", "N", "f", "p", "a", "y", "e", "r", "c", "x", "]", "[", "enter", "j", "k", "g", "G", "/":
+			m.flashMsg("herdr extension not installed — sidecar install herdr", state.LevelWarn)
+			return m, nil
+		}
+	}
 	switch key {
 	case "q":
 		return m, tea.Quit
@@ -967,6 +1003,13 @@ func (m *Model) herdrWindowCmd(focus bool) tea.Cmd {
 		m.flashMsg("herdr server is down (S to start it)", state.LevelWarn)
 		return nil
 	}
+	// A window launched moments ago may still be starting its login shell:
+	// never stack a second one on top of it.
+	if !m.herdrOpenedAt.IsZero() && time.Since(m.herdrOpenedAt) < 20*time.Second {
+		m.flashMsg("herdr window is still starting…", state.LevelInfo)
+		return nil
+	}
+	m.herdrOpenedAt = time.Now()
 	m.herdrBusy = true
 	m.flashMsg("opening a herdr window…", state.LevelInfo)
 	return m.openHerdrCmd()
@@ -1152,7 +1195,7 @@ func (m *Model) keyOutput(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 
 // keyTerm forwards keys to the shell; ctrl+\ (or ctrl+]) returns to the herd.
 func (m *Model) keyTerm(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
-	sess := m.terms.Get(m.termKey)
+	sess, id := m.focusedSession()
 	switch msg.String() {
 	case "ctrl+\\", "ctrl+]":
 		m.panel = panelList
@@ -1161,7 +1204,7 @@ func (m *Model) keyTerm(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		if sess != nil {
 			n := 3
 			if msg.String() == "shift+pgup" {
-				n = max(3, m.geom.innerH("shell"))
+				n = max(3, m.geom.innerH(id))
 			}
 			sess.Scroll(n)
 		}
@@ -1170,13 +1213,20 @@ func (m *Model) keyTerm(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		if sess != nil {
 			n := 3
 			if msg.String() == "shift+pgdown" {
-				n = max(3, m.geom.innerH("shell"))
+				n = max(3, m.geom.innerH(id))
 			}
 			sess.Scroll(-n)
 		}
 		return m, nil
 	}
 	if sess == nil || sess.Exited() {
+		if m.panel == panelProgram {
+			// An exited (or failed) program: enter starts it again.
+			if msg.String() == "enter" {
+				m.restartProgram(id)
+			}
+			return m, nil
+		}
 		m.panel = panelList
 		return m, nil
 	}
@@ -1185,7 +1235,7 @@ func (m *Model) keyTerm(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	m.termSel, m.termSelActive = nil, false
 	if b, ok := term.Encode(msg); ok {
 		if err := sess.Write(b); err != nil {
-			m.flashMsg("shell: "+err.Error(), state.LevelBad)
+			m.flashMsg(id+": "+err.Error(), state.LevelBad)
 		}
 	}
 	return m, nil
@@ -1257,7 +1307,7 @@ func (m *Model) inboxAt(i int) *state.InboxItem {
 }
 
 func (m *Model) keyActivity(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
-	maxOff := max(0, len(m.st.Activity)-m.geom.innerH("herdr.activity"))
+	maxOff := max(0, len(m.st.Activity)-m.geom.innerH("activity"))
 	switch msg.String() {
 	case "j", "down":
 		if m.actOffset > 0 {
@@ -1290,11 +1340,11 @@ func (m *Model) handleMouse(msg tea.MouseMsg) tea.Cmd {
 		return nil
 	}
 	hit := m.geom.at(msg.X, msg.Y)
-	inList, inInbox, inArt, inTerm, inAct := hit == "herdr.agents", hit == "herdr.review", hit == "herdr.artifacts", hit == "shell", hit == "herdr.activity"
-	list, _ := m.geom.rect("herdr.agents")
-	inbox, _ := m.geom.rect("herdr.review")
+	inList, inInbox, inArt, inTerm, inAct := hit == "herdr.list", hit == "neoherdr.inbox", hit == "herdr.artifacts", hit == "shell", hit == "activity"
+	list, _ := m.geom.rect("herdr.list")
+	inbox, _ := m.geom.rect("neoherdr.inbox")
 	art, _ := m.geom.rect("herdr.artifacts")
-	act, _ := m.geom.rect("herdr.activity")
+	act, _ := m.geom.rect("activity")
 	if cmd, handled := m.termMouse(msg, inTerm); handled {
 		return cmd
 	}
@@ -1395,28 +1445,47 @@ func (m *Model) handleMouse(msg tea.MouseMsg) tea.Cmd {
 // termMouse handles the shell panel's mouse: wheel scrolls history, a left
 // drag selects text and copies it (cleaned) to the clipboard on release.
 func (m *Model) termMouse(msg tea.MouseMsg, inTerm bool) (tea.Cmd, bool) {
-	if m.terms == nil {
+	// Which terminal-backed panel (shell or program) is under the mouse?
+	hit := m.geom.at(msg.X, msg.Y)
+	var hitSess *term.Session
+	switch {
+	case hit == "shell" && m.terms != nil:
+		hitSess = m.terms.Get(m.termKey)
+	case m.isProgram(hit):
+		hitSess = m.programSession(hit)
+	}
+	// A drag in progress keeps talking to the focused session.
+	focSess, focID := m.focusedSession()
+	if m.termSelActive && focSess != nil {
+		hit, hitSess = focID, focSess
+	}
+	if hitSess == nil {
+		if m.isProgram(hit) && msg.Button == tea.MouseButtonLeft && msg.Action == tea.MouseActionPress {
+			m.setFocus(focusTarget{panel: panelProgram, id: hit})
+			return nil, true
+		}
 		return nil, false
 	}
-	sess := m.terms.Get(m.termKey)
-	if sess == nil {
-		return nil, false
-	}
-	tr, _ := m.geom.rect("shell")
+	sess := hitSess
+	tr, _ := m.geom.rect(hit)
 	cell := func() term.Point {
-		x := min(max(msg.X-tr.X, 0), tr.W-1)
-		y := min(max(msg.Y-tr.Y, 0), tr.H-1)
+		x := min(max(msg.X-tr.X, 0), max(tr.W-1, 0))
+		y := min(max(msg.Y-tr.Y, 0), max(tr.H-1, 0))
 		return term.Point{X: x, Line: sess.AbsLine(y)}
 	}
 	switch {
-	case msg.Button == tea.MouseButtonWheelUp && inTerm:
+	case msg.Button == tea.MouseButtonWheelUp:
 		sess.Scroll(3)
 		return nil, true
-	case msg.Button == tea.MouseButtonWheelDown && inTerm:
+	case msg.Button == tea.MouseButtonWheelDown:
 		sess.Scroll(-3)
 		return nil, true
-	case msg.Button == tea.MouseButtonLeft && msg.Action == tea.MouseActionPress && inTerm:
-		m.panel = panelTerm
+	case msg.Button == tea.MouseButtonLeft && msg.Action == tea.MouseActionPress:
+		if hit == "shell" {
+			m.setFocus(focusTarget{panel: panelTerm, id: "shell"})
+		} else {
+			m.setFocus(focusTarget{panel: panelProgram, id: hit})
+		}
 		p := cell()
 		m.termSel = &term.Selection{A: p, B: p}
 		m.termSelActive = true

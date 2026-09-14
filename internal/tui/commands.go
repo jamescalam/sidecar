@@ -11,11 +11,11 @@ import (
 
 	tea "github.com/charmbracelet/bubbletea"
 
-	"github.com/jamescalam/neo-herd-sidecar/internal/gitinfo"
-	"github.com/jamescalam/neo-herd-sidecar/internal/herdr"
-	"github.com/jamescalam/neo-herd-sidecar/internal/launch"
-	"github.com/jamescalam/neo-herd-sidecar/internal/presence"
-	"github.com/jamescalam/neo-herd-sidecar/internal/state"
+	"github.com/jamescalam/sidecar/internal/gitinfo"
+	"github.com/jamescalam/sidecar/internal/herdr"
+	"github.com/jamescalam/sidecar/internal/launch"
+	"github.com/jamescalam/sidecar/internal/presence"
+	"github.com/jamescalam/sidecar/internal/state"
 )
 
 // ── Messages ─────────────────────────────────────────────────────────────────

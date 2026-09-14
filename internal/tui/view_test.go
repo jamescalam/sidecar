@@ -10,8 +10,9 @@ import (
 	"github.com/charmbracelet/lipgloss"
 	"github.com/charmbracelet/x/ansi"
 
-	"github.com/jamescalam/neo-herd-sidecar/internal/herdr"
-	"github.com/jamescalam/neo-herd-sidecar/internal/state"
+	"github.com/jamescalam/sidecar/internal/config"
+	"github.com/jamescalam/sidecar/internal/herdr"
+	"github.com/jamescalam/sidecar/internal/state"
 )
 
 func fakeSnapshot() *herdr.Snapshot {
@@ -34,8 +35,17 @@ func fakeSnapshot() *herdr.Snapshot {
 	}
 }
 
+// testUI is a config with both extensions installed, as the classic layout.
+func testUI() *config.Config {
+	c, err := config.Parse("[extensions.neoherdr]\nenabled = true\n")
+	if err != nil {
+		panic(err)
+	}
+	return c
+}
+
 func newTestModel(w, h int) *Model {
-	m := New(Config{Session: "test", Presence: false, Version: "test"})
+	m := New(Config{Session: "test", Presence: false, Version: "test", UI: testUI()})
 	m.cancel()
 	m.st.ApplySnapshot(fakeSnapshot())
 	m.st.SetNvim(state.NvimView{Connected: true, Clients: 1, Cwd: "/Users/me/code/acta/docs", File: "/Users/me/code/acta/docs/index.md", Line: 12})
@@ -71,7 +81,7 @@ func TestViewSizes(t *testing.T) {
 		checkFrame(t, "list", frame, sz[0], sz[1])
 		plain := ansi.Strip(frame)
 		wants := []string{"herd", "spark", "reviewer", "needs you", "activity"}
-		if m.geom.has("herdr.review") {
+		if m.geom.has("neoherdr.inbox") {
 			wants = append(wants, "inbox")
 		}
 		for _, want := range wants {
@@ -124,7 +134,7 @@ func TestTwoColumnLayout(t *testing.T) {
 	frame := m.View()
 	checkFrame(t, "single-without-terms", frame, 150, 45)
 	// With a manager present (no sessions spawned) the two-column layout is used.
-	m2 := New(Config{Session: "test", Presence: false, Version: "test", Shell: true})
+	m2 := New(Config{Session: "test", Presence: false, Version: "test", Shell: true, UI: testUI()})
 	m2.cancel()
 	m2.st.ApplySnapshot(fakeSnapshot())
 	m2.rebuildRows()
@@ -170,10 +180,10 @@ func TestLiveRender(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	m := New(Config{Session: "nvim", Presence: false, Version: "test"})
+	m := New(Config{Session: "nvim", Presence: false, Version: "test", UI: testUI()})
 	m.cancel()
 	m.st.ApplySnapshot(snap)
-	m.st.SetNvim(state.NvimView{Connected: true, Clients: 1, Cwd: "/Users/jamesbriggs/Documents/aurelio/neo-herd-sidecar", File: "/Users/jamesbriggs/Documents/aurelio/neo-herd-sidecar/PLAN-FOR-THE-PLAN.md", Line: 40})
+	m.st.SetNvim(state.NvimView{Connected: true, Clients: 1, Cwd: "/Users/jamesbriggs/Documents/aurelio/sidecar", File: "/Users/jamesbriggs/Documents/aurelio/sidecar/PLAN-FOR-THE-PLAN.md", Line: 40})
 	m.st.Pinned = m.st.Nvim.Workspace
 	m.rebuildRows()
 	m.w, m.h, m.ready = 130, 42, true
@@ -181,5 +191,5 @@ func TestLiveRender(t *testing.T) {
 	m.w, m.h = 60, 42
 	frame := m.View()
 	checkFrame(t, "live", frame, 60, 42)
-	_ = os.WriteFile(os.Getenv("HERD_SIDECAR_FRAME_OUT"), []byte(frame), 0o644)
+	_ = os.WriteFile(os.Getenv("SIDECAR_FRAME_OUT"), []byte(frame), 0o644)
 }

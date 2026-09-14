@@ -144,7 +144,7 @@ func Dir() string {
 		home, _ := os.UserHomeDir()
 		base = filepath.Join(home, ".local", "state")
 	}
-	return filepath.Join(base, "herd-sidecar")
+	return filepath.Join(base, "sidecar")
 }
 
 // SocketPath is the presence socket for a herdr session ("" = default).

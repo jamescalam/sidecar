@@ -1,38 +1,53 @@
-# neo-herd-sidecar
+# sidecar
 
-A management console for [herdr](https://herdr.dev) that lives in **its own
-terminal window** and is **linked to Neovim** through
-[neo-herdr.nvim](../neo-herdr.nvim). Agents are never rendered here: press
-`enter` and the window is handed to herdr's own attach client at full
-fidelity, detach and you are back. Go + Bubble Tea.
+A configurable TUI hub for the terminal: one window that lays out and runs
+the interfaces you use all day — shells, `btop`, `lazygit`, anything from your
+config — with a git summary and an activity log, and **extensions** that link
+it to other tools. The `herdr` extension adds your agent herd; `neoherdr`
+links it to Neovim. Go + Bubble Tea, one binary.
 
 ```
-◆ herd sidecar  │  herdr ● live  v0.9.0 · nvim  │  nvim ● linked  …/spark/main.go:120                   09:41:02
- ● 1 working   ◉ 1 needs you   ○ 5 idle   ✓ 4 done                                        needs you ▸ reviewer
-╭─ shell · spark  ~/code/spark/main ─────────────────────────────╮╭─ herd · 10 ───────────────────────────╮
-│ ~/code/spark/main (main) ❯ git status -sb                      ││ ▎▾ 1 spark  ◉1 ●1          nvim herdr │
-│ ## main...origin/main [ahead 1]                                ││ ▎ ◉ reviewer                      4m  │
-│  M src/auth.ts                                                 ││ ▎   codex · needs you · tab 2         │
-│ ~/code/spark/main (main) ❯ █                                   ││   ● planner                      12m  │
-│                                                                ││     claude · working · tab 1          │
-│                                                                ││                                       │
-│                                                                ││  ▸ 2 acta  ○1                feat/docs│
-╰────────────────────────────────────────────────────────────────╯╰───────────────────────────────────────╯
-╭─ git  ~/code/spark/main ───────────────────────────────────────╮╭─ inbox · 2 ───────────────────────────╮
-│  main ↑1 · origin/main                                        ││  09:41 3✎ → reviewer   ● ▸ ◉          │
-│ staged   nothing                                               │╰───────────────────────────────────────╯
-│ unstaged 1 file   +3 −1   1 untracked                          │╭─ artifacts · 1 ───────────────────────╮
-│ a1b2c3d fix login flow · 2 hours ago · james                   ││  09:30 spark › spark-login-prd  ↗ claude│
-╰────────────────────────────────────────────────────────────────╯╰───────────────────────────────────────╯
-╭─ activity ───────────────────────────────────────────────────────────────────────────────────────────────╮
-│  09:40:58 ▸ nvim is in spark                                                                              │
-│  09:41:01 ▸ spark › 3 comments from nvim → reviewer                                                       │
-│  09:41:40 ◉ spark › reviewer → blocked                                                                    │
-╰──────────────────────────────────────────────────────────────────────────────────────────────────────────╯
+◆ sidecar  │  herdr ● live  v0.9.0 · nvim  │  nvim ● linked  …/spark/main.go:120              09:41:02
+ ● 1 working   ◉ 1 needs you   ○ 5 idle   ✓ 4 done                                needs you ▸ reviewer
+╭─ shell · spark  ~/code/spark/main ─────────────────────────────╮╭─ herd · 10 ───────────────────────╮
+│ ~/code/spark/main (main) ❯ git status -sb                      ││ ▎▾ 1 spark  ◉1 ●1      nvim herdr │
+│ ## main...origin/main [ahead 1]                                ││ ▎ ◉ reviewer                  4m  │
+│ ~/code/spark/main (main) ❯ █                                   ││ ▎   codex · needs you · tab 2     │
+╰────────────────────────────────────────────────────────────────╯│   ● planner                  12m  │
+╭─ system ───────────────────────────────────────────────────────╮╰───────────────────────────────────╯
+│ (btop, a program panel from your config)                       │╭─ inbox · 2 ───────────────────────╮
+╰────────────────────────────────────────────────────────────────╯│  09:41 3✎ → reviewer   ● ▸ ◉      │
+╭─ git  ~/code/spark/main ───────────────────────────────────────╮╰───────────────────────────────────╯
+│  main ↑1 · origin/main                                        │╭─ artifacts · 1 ───────────────────╮
+│ unstaged 1 file   +3 −1   1 untracked                          ││  09:30 spark › login-prd ↗ claude │
+╰────────────────────────────────────────────────────────────────╯╰───────────────────────────────────╯
+╭─ activity ───────────────────────────────────────────────────────────────────────────────────────╮
+│  09:41:40 ◉ spark › reviewer → blocked                                                           │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
  ⏎ open chat  t shell  H herdr window  p prompt  y enter  a keys  r read  / filter  ? help  q quit
 ```
 
-## What it does
+## Core and extensions
+
+Out of the box the sidecar is a layout of **shell**, **git** and **activity**
+panels plus any **program panels** you define. Extensions add more:
+
+| extension  | adds                                                                 | needs   |
+| ---------- | -------------------------------------------------------------------- | ------- |
+| `herdr`    | `herdr.list` (the herd), `herdr.artifacts`, prompts, keys, steering the herdr window | `herdr` on PATH |
+| `neoherdr` | `neoherdr.inbox` (review comments from Neovim), following Neovim's project, auto workspaces | `herdr` |
+
+```bash
+sidecar extensions          # what exists and what is installed
+sidecar install neoherdr    # switches it on in ~/.config/sidecar/config.toml (pulls herdr in)
+sidecar uninstall herdr     # off again (takes neoherdr with it)
+```
+
+Installing edits only the `[extensions.<id>]` table of your config and tells a
+running sidecar to reload. Panels of extensions that are not installed simply
+disappear from the layout, so one layout file works in every setup.
+
+## What it does (with `herdr` and `neoherdr` installed)
 
 - **Chats stay in herdr.** `enter` (or a click) on an agent opens it: the
   herdr window is pointed at it (workspace, tab, pane) and brought to the
@@ -79,14 +94,14 @@ fidelity, detach and you are back. Go + Bubble Tea.
 Needs Go 1.25+ and herdr 0.8.0+.
 
 ```bash
-git clone https://github.com/jamescalam/neo-herd-sidecar ~/Documents/aurelio/neo-herd-sidecar
-cd ~/Documents/aurelio/neo-herd-sidecar && make install   # → ~/.local/bin/herd-sidecar
+git clone https://github.com/jamescalam/sidecar ~/Documents/aurelio/sidecar
+cd ~/Documents/aurelio/sidecar && make install   # → ~/.local/bin/sidecar
 ```
 
 Or as a herdr plugin (gives you `prefix+…` keys inside herdr to summon it):
 
 ```bash
-herdr plugin install jamescalam/neo-herd-sidecar   # or: herdr plugin link <this dir>
+herdr plugin install jamescalam/sidecar   # or: herdr plugin link <this dir>
 ```
 
 ```toml
@@ -100,20 +115,23 @@ command = "jamescalam.sidecar.open"
 ## Run
 
 ```bash
-herd-sidecar                      # the console, in the current terminal
-herd-sidecar open                 # …in a new Ghostty window (macOS), or focus the open one
-herd-sidecar --session nvim       # a named herdr session ($HERDR_SESSION is honoured)
-herd-sidecar --cwd-sync reorder   # nvim's cwd reorders herdr's sidebar instead of focusing
-herd-sidecar --herdr-window off   # don't open a herdr client window at startup
-herd-sidecar --no-shell           # hide the shell + git column
-herd-sidecar --config my.toml     # a layout other than ~/.config/herd-sidecar/config.toml
-herd-sidecar config --print       # the built-in layout, as a file to start from
-herd-sidecar --auto-workspace=false --agent codex   # new-project behaviour
+sidecar                      # the console, in the current terminal
+sidecar open                 # …in a new Ghostty window (macOS), or focus the open one
+sidecar --session nvim       # a named herdr session ($HERDR_SESSION is honoured)
+sidecar --cwd-sync reorder   # nvim's cwd reorders herdr's sidebar instead of focusing
+sidecar --herdr-window off   # don't open a herdr client window at startup
+sidecar --no-shell           # hide the shell + git column
+sidecar --config my.toml     # a layout other than ~/.config/sidecar/config.toml
+sidecar config --print       # the built-in layout, as a file to start from
+sidecar --auto-workspace=false --agent codex   # new-project behaviour
 ```
 
 `open` uses Ghostty by default on macOS (`open -na Ghostty.app --args -e …`,
 one instance per window; stale instances are reaped first and any default
-shell window Ghostty restores beside ours is closed again);
+shell window Ghostty restores beside ours is closed again). One sidecar per
+session: concurrent `open` calls are serialized by a lock, a second sidecar
+started by hand focuses the first and exits, and the sidecar never opens a
+second herdr window within 20 s of launching one;
 `--terminal kitty|wezterm|alacritty` or a template like
 `--terminal 'mytool --run {cmd}'` for anything else. Windows, shells and
 herdr clients the sidecar spawns get a clean environment (no `HERDR_*`, and
@@ -126,6 +144,42 @@ through `open` do not see your shell's PATH.
 From Neovim (neo-herdr.nvim ≥ the sidecar branch): `<leader>ho` opens or
 focuses the sidecar, `<leader>hS` shows its status, `:NeoHerdrSidecar
 {open|close|toggle|focus|attach|select|status|herdr}`.
+
+## Program panels
+
+Any `[panels.<id>]` in `~/.config/sidecar/config.toml` that carries a
+`command` and/or a `script` becomes a terminal panel hosting that program.
+Place its id in a split like any built-in panel:
+
+```toml
+[layout.root]
+direction = "row"
+children = ["system", "right"]
+
+[panels.system]
+title = "system"                 # panel title (default: the id)
+command = "btop"                 # run through your login shell (your PATH applies)
+script = """                     # optional bash, run on creation; exports carry into command
+export BTOP_THEME=nord
+"""
+cwd = "~"                        # a path, or "workspace" for one instance per herdr workspace
+restart = false                  # true: start it again when it exits
+size = "50%"
+min = 20
+```
+
+- `command` alone runs `exec <command>` in your login shell; `script` alone
+  runs the bash script; both together run the script and then exec the
+  command at its end, so `export`s in the script reach it. Scripts are written
+  to `~/.local/state/sidecar/programs/<id>.sh`.
+- `cwd = "workspace"` gives the program one instance per herdr workspace,
+  started in that workspace's directory and swapped as the active workspace
+  changes — handy for `lazygit`.
+- Program panels take the keyboard once focused (`tab`, or a click); `ctrl+\`
+  hands it back. The wheel scrolls their history and a drag copies text, like
+  the shell panel. When a program exits the title says so; `enter` restarts
+  it (or set `restart = true`).
+- `ctrl+r` reloads the config; panels removed from it are stopped.
 
 ## Keys
 
@@ -156,16 +210,16 @@ folds it; a click on an artifact opens it.
 ## CLI
 
 ```
-herd-sidecar presence [--json] [--wait S]    is a sidecar up for this session? (exit 0/1)
-herd-sidecar focus-cwd DIR [--mode …]        point herdr at the workspace for DIR
-herd-sidecar send --target AGENT --file F    fire a prompt (lands in the inbox when a sidecar is up)
-herd-sidecar attach AGENT | select AGENT     drive the open sidecar
-herd-sidecar focus [DIR] | herdr | quit | refresh
+sidecar presence [--json] [--wait S]    is a sidecar up for this session? (exit 0/1)
+sidecar focus-cwd DIR [--mode …]        point herdr at the workspace for DIR
+sidecar send --target AGENT --file F    fire a prompt (lands in the inbox when a sidecar is up)
+sidecar attach AGENT | select AGENT     drive the open sidecar
+sidecar focus [DIR] | herdr | quit | refresh
 ```
 
 ## Presence protocol
 
-The sidecar listens on `$XDG_STATE_HOME/herd-sidecar/<session>.sock`
+The sidecar listens on `$XDG_STATE_HOME/sidecar/<session>.sock`
 (`~/.local/state/...`, `default` for herdr's default session) and writes
 `<session>.json` (`pid`, `socket`, `started_unix`, `version`). NDJSON both
 ways, one object per line, `type` always set:
@@ -189,21 +243,21 @@ timeline. Pushes are debounced to ~150 ms.
 ## Layout config
 
 Which panels show, where, and how big is a TOML file at
-`~/.config/herd-sidecar/config.toml` (`$HERD_SIDECAR_CONFIG` or `--config`
+`~/.config/sidecar/config.toml` (`$SIDECAR_CONFIG` or `--config`
 override it). No file means the built-in layout above;
-`herd-sidecar config --print > ~/.config/herd-sidecar/config.toml` writes
-that layout out to edit, `herd-sidecar config` validates what would load,
+`sidecar config --print > ~/.config/sidecar/config.toml` writes
+that layout out to edit, `sidecar config` validates what would load,
 and `ctrl+r` reloads a running sidecar (a broken file keeps the old layout
 and says why in the activity log).
 
 The body between the header and footer bars is a tree of splits. Every
 `[layout.<name>]` is a split — `direction = "row"` (left → right) or
 `"column"` (top → bottom) — whose `children` are other splits or panels, in
-order. `root` is the top. The panels are herdr's `herdr.agents`,
-`herdr.review`, `herdr.artifacts` and `herdr.activity`, plus the sidecar's own
+order. `root` is the top. The panels are herdr's `herdr.list`,
+`neoherdr.inbox`, `herdr.artifacts` and `activity`, plus the sidecar's own
 `shell` and `git`; leave one out to hide it, and the order in the tree is the
 order `tab` cycles focus. Dotted names are quoted in table headers
-(`[panels."herdr.agents"]`).
+(`[panels."herdr.list"]`).
 
 ```toml
 [bars]
@@ -212,7 +266,7 @@ footer = true
 
 [layout.root]
 direction = "column"
-children = ["main", "herdr.activity"]
+children = ["main", "activity"]
 
 [layout.main]
 direction = "row"
@@ -227,13 +281,13 @@ direction = "column"
 size = "36%"
 min = 36
 max = 64
-children = ["herdr.agents", "herdr.review", "herdr.artifacts"]
+children = ["herdr.list", "neoherdr.inbox", "herdr.artifacts"]
 
-[panels."herdr.agents"]
+[panels."herdr.list"]
 size = "fill"
 min = 8
 
-[panels."herdr.review"]
+[panels."neoherdr.inbox"]
 size = "20%"
 min = 5
 collapse = 2          # hidden second when the window is short
@@ -246,7 +300,7 @@ collapse = 1          # hidden first
 [panels.git]
 size = 6
 
-[panels."herdr.activity"]
+[panels."activity"]
 size = 7
 
 [[when]]              # an alternative root for small windows
@@ -255,7 +309,7 @@ root = "narrow"
 
 [layout.narrow]
 direction = "column"
-children = ["herdr.agents", "herdr.review", "herdr.artifacts", "herdr.activity"]
+children = ["herdr.list", "neoherdr.inbox", "herdr.artifacts", "activity"]
 ```
 
 Sizes are `"fill"` (share what fixed siblings leave), a percentage of the
@@ -269,13 +323,13 @@ in order and the first whose `min_width` / `max_width` / `min_height` /
 
 A user file is laid over the default: its `[layout.*]` tables (and `[[when]]`)
 replace the tree wholesale, while `[panels.*]` entries merge field by field —
-so a file holding only `[panels."herdr.activity"]` `size = 12` is a valid, complete
+so a file holding only `[panels."activity"]` `size = 12` is a valid, complete
 config.
 
 ## Layout of the code
 
 ```
-cmd/herd-sidecar        CLI: tui (default) · open · presence · focus-cwd · send · attach/select/focus/herdr/quit
+cmd/sidecar        CLI: tui (default) · open · presence · focus-cwd · send · attach/select/focus/herdr/quit
 internal/herdr          herdr socket client (NDJSON one-shot calls + reconnecting events.subscribe)
 internal/state          in-memory model: topology, observed timings, activity log, inbox, cwd matching
 internal/presence       the sidecar's own socket, protocol and state file
@@ -289,6 +343,6 @@ internal/config         TOML config over the embedded default layout
 ```
 
 `make test` runs unit tests and, when a herdr server for session `nvim` is up
-(`HERD_SIDECAR_TEST_SESSION` to change it), live integration tests against it.
+(`SIDECAR_TEST_SESSION` to change it), live integration tests against it.
 
 Verified against herdr 0.9.0 (protocol 22; also 0.8.0) on macOS with Ghostty 1.3.1.

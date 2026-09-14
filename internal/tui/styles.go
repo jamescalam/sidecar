@@ -3,7 +3,7 @@ package tui
 import (
 	"github.com/charmbracelet/lipgloss"
 
-	"github.com/jamescalam/neo-herd-sidecar/internal/herdr"
+	"github.com/jamescalam/sidecar/internal/herdr"
 )
 
 // Vector Protocol palette — the same roles cachew and stoa use, so the sidecar

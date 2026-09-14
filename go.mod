@@ -1,4 +1,4 @@
-module github.com/jamescalam/neo-herd-sidecar
+module github.com/jamescalam/sidecar
 
 go 1.25.2
 

@@ -3,18 +3,18 @@ package tui
 import (
 	"github.com/charmbracelet/lipgloss"
 
-	"github.com/jamescalam/neo-herd-sidecar/internal/config"
-	"github.com/jamescalam/neo-herd-sidecar/internal/layout"
-	"github.com/jamescalam/neo-herd-sidecar/internal/state"
+	"github.com/jamescalam/sidecar/internal/config"
+	"github.com/jamescalam/sidecar/internal/layout"
+	"github.com/jamescalam/sidecar/internal/state"
 )
 
 // Panel ids as they appear in the layout config, per focusable Panel. git
 // draws but never takes focus, so it has no Panel.
 var panelID = map[Panel]string{
-	panelList:      "herdr.agents",
-	panelInbox:     "herdr.review",
+	panelList:      "herdr.list",
+	panelInbox:     "neoherdr.inbox",
 	panelArtifacts: "herdr.artifacts",
-	panelActivity:  "herdr.activity",
+	panelActivity:  "activity",
 	panelTerm:      "shell",
 }
 
@@ -29,6 +29,16 @@ var panelOf = func() map[string]Panel {
 // useConfig installs a layout config, applying what the runtime decides:
 // --no-shell hides the shell and the git summary (the "left column").
 func (m *Model) useConfig(c *config.Config) {
+	if m.ui != nil && m.progs != nil {
+		for id := range m.ui.Programs {
+			if _, still := c.Programs[id]; !still {
+				if key, ok := m.progKeys[id]; ok {
+					m.progs.Drop(key)
+					delete(m.progKeys, id)
+				}
+			}
+		}
+	}
 	m.ui = c
 	m.tree = c.Tree.Clone()
 	m.tree.SetEnabled("shell", m.terms != nil)
@@ -51,49 +61,77 @@ func (m *Model) reloadConfig() {
 	}
 }
 
+// focusTarget is one focusable panel: a built-in Panel, or panelProgram
+// with the program panel's id.
+type focusTarget struct {
+	panel Panel
+	id    string
+}
+
 // focusable lists the focusable panels visible in the last View, in reading
-// order — the tab cycle.
-func (m *Model) focusable() []Panel {
-	var out []Panel
+// order — the tab cycle. Program panels are focusable; git is not.
+func (m *Model) focusable() []focusTarget {
+	var out []focusTarget
 	for _, id := range m.geom.res.Order {
 		if p, ok := panelOf[id]; ok {
-			out = append(out, p)
+			out = append(out, focusTarget{panel: p, id: id})
+		} else if m.isProgram(id) {
+			out = append(out, focusTarget{panel: panelProgram, id: id})
 		}
 	}
 	return out
 }
 
+// currentFocusID is the layout id of the focused panel.
+func (m *Model) currentFocusID() string {
+	if m.panel == panelProgram {
+		return m.progID
+	}
+	return panelID[m.panel]
+}
+
+func (m *Model) setFocus(t focusTarget) {
+	m.panel = t.panel
+	if t.panel == panelProgram {
+		m.progID = t.id
+	}
+	if t.panel != panelTerm && t.panel != panelProgram {
+		m.termSel, m.termSelActive = nil, false
+	}
+}
+
 // cyclePanel moves focus d steps through the visible panels.
 func (m *Model) cyclePanel(d int) {
-	ps := m.focusable()
-	if len(ps) == 0 {
+	ts := m.focusable()
+	if len(ts) == 0 {
 		return
 	}
+	cur := m.currentFocusID()
 	at := -1
-	for i, p := range ps {
-		if p == m.panel {
+	for i, t := range ts {
+		if t.id == cur {
 			at = i
 			break
 		}
 	}
 	if at < 0 {
-		m.panel = ps[0]
+		m.setFocus(ts[0])
 		return
 	}
-	m.panel = ps[((at+d)%len(ps)+len(ps))%len(ps)]
+	m.setFocus(ts[((at+d)%len(ts)+len(ts))%len(ts)])
 }
 
 // ensureFocus keeps focus on a panel that is actually on screen.
 func (m *Model) ensureFocus() {
-	if m.geom.has(panelID[m.panel]) {
+	if m.geom.has(m.currentFocusID()) {
 		return
 	}
-	if m.geom.has("herdr.agents") {
+	if m.geom.has("herdr.list") {
 		m.panel = panelList
 		return
 	}
-	if ps := m.focusable(); len(ps) > 0 {
-		m.panel = ps[0]
+	if ts := m.focusable(); len(ts) > 0 {
+		m.setFocus(ts[0])
 	}
 }
 
@@ -126,21 +164,30 @@ func (m *Model) renderNode(name string, res *layout.Result) string {
 	return fitBlock(out, r.W, r.H)
 }
 
+// herdrOn / nvimOn report whether the herdr and neoherdr extensions are
+// installed; herdr features (client, herd list, window steering) and the
+// Neovim link are inert without them.
+func (m *Model) herdrOn() bool { return m.ui != nil && m.ui.Enabled("herdr") }
+func (m *Model) nvimOn() bool  { return m.ui != nil && m.ui.Enabled("neoherdr") }
+
 // renderPanel is the registry: config panel id → its view.
 func (m *Model) renderPanel(id string, w, h int) string {
 	switch id {
-	case "herdr.agents":
+	case "herdr.list":
 		return m.listView(w, h)
-	case "herdr.review":
+	case "neoherdr.inbox":
 		return m.inboxView(w, h)
 	case "herdr.artifacts":
 		return m.artifactsView(w, h)
-	case "herdr.activity":
+	case "activity":
 		return m.activityView(w, h)
 	case "shell":
 		return m.termView(w, h)
 	case "git":
 		return m.gitView(w, h)
+	}
+	if m.isProgram(id) {
+		return m.programView(id, w, h)
 	}
 	return panel(id, stDim.Render("unknown panel"), w, h, false)
 }

@@ -7,7 +7,7 @@ import (
 	"github.com/charmbracelet/lipgloss"
 	"github.com/charmbracelet/x/ansi"
 
-	"github.com/jamescalam/neo-herd-sidecar/internal/state"
+	"github.com/jamescalam/sidecar/internal/state"
 )
 
 // overlay draws box centred over base (both are full blocks of w×h / smaller).
@@ -183,6 +183,7 @@ func (m *Model) helpBox() string {
 		{"t", "shell for the active workspace"},
 		{"ctrl+\\", "leave the shell panel"},
 		{"wheel", "scroll shell history (shift+↑/↓ too)"},
+		{"tab", "…also reaches program panels from the config"},
 		{"drag", "select in the shell → copied, cleaned"},
 		{"i / b / L", "inbox / artifacts / activity"},
 		{"N", "jump to nvim's workspace"},

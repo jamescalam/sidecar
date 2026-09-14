@@ -6,6 +6,7 @@ package tui
 
 import (
 	"context"
+	"errors"
 	"sync/atomic"
 	"time"
 
@@ -14,15 +15,15 @@ import (
 	"github.com/charmbracelet/bubbles/viewport"
 	tea "github.com/charmbracelet/bubbletea"
 
-	"github.com/jamescalam/neo-herd-sidecar/internal/artifacts"
-	"github.com/jamescalam/neo-herd-sidecar/internal/config"
-	"github.com/jamescalam/neo-herd-sidecar/internal/gitinfo"
-	"github.com/jamescalam/neo-herd-sidecar/internal/herdr"
-	"github.com/jamescalam/neo-herd-sidecar/internal/launch"
-	"github.com/jamescalam/neo-herd-sidecar/internal/layout"
-	"github.com/jamescalam/neo-herd-sidecar/internal/presence"
-	"github.com/jamescalam/neo-herd-sidecar/internal/state"
-	"github.com/jamescalam/neo-herd-sidecar/internal/term"
+	"github.com/jamescalam/sidecar/internal/artifacts"
+	"github.com/jamescalam/sidecar/internal/config"
+	"github.com/jamescalam/sidecar/internal/gitinfo"
+	"github.com/jamescalam/sidecar/internal/herdr"
+	"github.com/jamescalam/sidecar/internal/launch"
+	"github.com/jamescalam/sidecar/internal/layout"
+	"github.com/jamescalam/sidecar/internal/presence"
+	"github.com/jamescalam/sidecar/internal/state"
+	"github.com/jamescalam/sidecar/internal/term"
 )
 
 // Mode is the input mode (which overlay, if any, owns the keyboard).
@@ -52,6 +53,7 @@ const (
 	panelArtifacts
 	panelActivity
 	panelTerm
+	panelProgram // a user program panel; progID says which
 	panelCount
 )
 
@@ -169,11 +171,19 @@ type Model struct {
 	pendingKind   string
 
 	// The herdr client window this sidecar steers (0 = none known).
-	herdrPID  int
-	herdrBusy bool
+	herdrPID      int
+	herdrBusy     bool
+	herdrOpenedAt time.Time // last time we launched one; no second launch for a while
 
 	// Left column: one shell per workspace, and the git summary for the
 	// active directory.
+	// Program panels from the config: sessions by key, per-panel errors.
+	progs       *term.Manager
+	progID      string            // focused program panel
+	progKeys    map[string]string // panel id → session key shown
+	progErr     map[string]string
+	progRestart map[string]bool // session key → restart on next ensure
+
 	terms       *term.Manager
 	termKey     string
 	termDir     string
@@ -278,6 +288,10 @@ func New(cfg Config) *Model {
 	if cfg.Shell {
 		m.terms = term.NewManager(m.termNotify)
 	}
+	m.progs = term.NewManager(m.termNotify)
+	m.progKeys = map[string]string{}
+	m.progErr = map[string]string{}
+	m.progRestart = map[string]bool{}
 	m.useConfig(cfg.UI)
 	m.input = textinput.New()
 	m.input.Prompt = "› "
@@ -287,7 +301,9 @@ func New(cfg Config) *Model {
 	m.area.Prompt = "┃ "
 	m.area.CharLimit = 0
 	m.outputVP = viewport.New(80, 20)
-	go m.client.Subscribe(ctx, herdr.AllSessionSubscriptions(), m.events, m.subStatus)
+	if cfg.UI.Enabled("herdr") {
+		go m.client.Subscribe(ctx, herdr.AllSessionSubscriptions(), m.events, m.subStatus)
+	}
 	return m
 }
 
@@ -303,22 +319,32 @@ func (m *Model) Client() *herdr.Client { return m.client }
 // Session is the herdr session name.
 func (m *Model) Session() string { return m.cfg.Session }
 
-// StartPresence binds the presence socket once the program exists. Errors are
-// reported into the activity log rather than failing the TUI.
-func (m *Model) StartPresence(p *tea.Program) {
+// StartPresence binds the presence socket once the program exists. It
+// returns presence.ErrAlreadyRunning (with the running pid) when another
+// sidecar owns this session, so the caller can focus that one and exit
+// instead of leaving a second window around. Other errors are reported into
+// the activity log rather than failing the TUI.
+func (m *Model) StartPresence(p *tea.Program) (existingPID int, err error) {
 	m.prog = p
 	if !m.cfg.Presence {
-		return
+		return 0, nil
 	}
 	info := presence.Info{Version: m.cfg.Version, HerdrSocket: m.client.SocketPath}
 	srv, err := presence.Listen(m.cfg.Session, info, func(k *presence.Conn, msg presence.Message) {
 		p.Send(presenceMsg{conn: k, msg: msg})
 	})
 	if err != nil {
+		if errors.Is(err, presence.ErrAlreadyRunning) {
+			if st, running := presence.Status(m.cfg.Session); running {
+				return st.PID, err
+			}
+			return 0, err
+		}
 		p.Send(presenceErrMsg{err: err})
-		return
+		return 0, nil
 	}
 	m.srv = srv
+	return 0, nil
 }
 
 // Close releases the subscription, the presence socket and every shell.
@@ -330,20 +356,25 @@ func (m *Model) Close() {
 	if m.terms != nil {
 		m.terms.Close()
 	}
+	if m.progs != nil {
+		m.progs.Close()
+	}
 }
 
 // Init starts the pumps.
 func (m *Model) Init() tea.Cmd {
-	cmds := []tea.Cmd{
-		tea.SetWindowTitle("herd sidecar"),
-		m.refreshCmd(),
-		waitEvents(m.events),
-		waitSubStatus(m.subStatus),
-		tickCmd(),
+	cmds := []tea.Cmd{tea.SetWindowTitle("sidecar"), tickCmd()}
+	if m.herdrOn() {
+		cmds = append(cmds, m.refreshCmd(), waitEvents(m.events), waitSubStatus(m.subStatus))
+		if m.cfg.HerdrWindow != "off" {
+			m.herdrBusy = true
+			cmds = append(cmds, m.findHerdrCmd(m.cfg.HerdrWindow == "on"))
+		}
+	} else {
+		m.st.Log(state.LevelInfo, "herdr extension not installed — sidecar install herdr", "", "")
 	}
-	if m.cfg.HerdrWindow != "off" {
-		m.herdrBusy = true
-		cmds = append(cmds, m.findHerdrCmd(m.cfg.HerdrWindow == "on"))
+	for _, w := range m.ui.Warnings {
+		m.st.Log(state.LevelWarn, w, "", "")
 	}
 	// Ghostty may restore a stray default-shell window beside ours; close it.
 	go launch.PruneDefaultShells(launch.WindowTitle(m.cfg.Session), 10*time.Second)

@@ -34,7 +34,7 @@ func Open(argv []string, o Options) error {
 	}
 	title := o.Title
 	if title == "" {
-		title = "herd sidecar"
+		title = "sidecar"
 	}
 	switch term {
 	case "ghostty":
@@ -162,14 +162,31 @@ func shellJoin(argv []string) string {
 }
 
 // ghosttyInstances returns pids of Ghostty instances launched with our title.
+// It scans ps output rather than using pgrep -f: the sidecar runs in the C
+// locale inside its window, where pgrep silently fails to match anything
+// non-ASCII, and titles are kept ASCII for the same reason.
 func ghosttyInstances(title string) []int {
-	out, err := exec.Command("pgrep", "-f", "ghostty --title="+title).Output()
+	out, err := exec.Command("ps", "-axo", "pid=,args=").Output()
 	if err != nil {
 		return nil
 	}
+	want := "--title=" + title
 	var pids []int
-	for _, f := range strings.Fields(string(out)) {
-		if pid, err := strconv.Atoi(f); err == nil {
+	for _, line := range strings.Split(string(out), "\n") {
+		f := strings.Fields(line)
+		if len(f) < 2 || !strings.Contains(strings.ToLower(filepath.Base(f[1])), "ghostty") {
+			continue
+		}
+		args := strings.Join(f[2:], " ")
+		if !strings.Contains(args, want) {
+			continue
+		}
+		// Exact title: the next token after the title must be another flag.
+		rest := strings.TrimPrefix(args[strings.Index(args, want)+len(want):], "")
+		if rest != "" && !strings.HasPrefix(rest, " --") && !strings.HasPrefix(rest, " -e") {
+			continue
+		}
+		if pid, err := strconv.Atoi(f[0]); err == nil {
 			pids = append(pids, pid)
 		}
 	}
@@ -194,12 +211,54 @@ func children(pid int) [][2]string {
 	return kids
 }
 
+// processAge returns how long a process has been running (0 if unknown).
+func processAge(pid int) time.Duration {
+	out, err := exec.Command("ps", "-o", "etime=", "-p", strconv.Itoa(pid)).Output()
+	if err != nil {
+		return 0
+	}
+	f := strings.TrimSpace(string(out)) // [[dd-]hh:]mm:ss
+	var days int
+	if i := strings.Index(f, "-"); i >= 0 {
+		days, _ = strconv.Atoi(f[:i])
+		f = f[i+1:]
+	}
+	parts := strings.Split(f, ":")
+	secs := 0
+	for _, p := range parts {
+		n, _ := strconv.Atoi(p)
+		secs = secs*60 + n
+	}
+	return time.Duration(days)*24*time.Hour + time.Duration(secs)*time.Second
+}
+
+// SidecarRunning reports whether a sidecar TUI process for the session exists
+// (answering or not — it may still be starting).
+func SidecarRunning(session string) bool {
+	out, err := exec.Command("ps", "-axo", "args=").Output()
+	if err != nil {
+		return false
+	}
+	want := "sidecar tui"
+	for _, line := range strings.Split(string(out), "\n") {
+		if !strings.Contains(line, want) || strings.Contains(line, "ghostty") || strings.Contains(line, "/login ") {
+			continue
+		}
+		if session == "" || strings.Contains(line, "--session "+session) {
+			return true
+		}
+	}
+	return false
+}
+
 // reapOrphanInstances kills Ghostty instances of ours that have no surfaces
 // left (their command exited) and waits briefly so the next launch is clean.
+// Instances younger than a few seconds are left alone: their command may
+// simply not have started yet.
 func reapOrphanInstances(title string) {
 	killed := false
 	for _, pid := range ghosttyInstances(title) {
-		if len(children(pid)) == 0 {
+		if len(children(pid)) == 0 && processAge(pid) > 8*time.Second {
 			_ = exec.Command("kill", "-9", strconv.Itoa(pid)).Run()
 			killed = true
 		}
@@ -219,17 +278,38 @@ func isDefaultShell(args string) bool {
 // call from the launched program itself (it only touches instances with
 // title, and never its own command surface).
 func PruneDefaultShells(title string, d time.Duration) {
+	var dbg *os.File
+	if path := os.Getenv("SIDECAR_PRUNE_LOG"); path != "" {
+		dbg, _ = os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
+		if dbg != nil {
+			defer dbg.Close()
+		}
+	}
+	logf := func(format string, args ...any) {
+		if dbg != nil {
+			fmt.Fprintf(dbg, time.Now().Format("15:04:05.000 ")+format+"\n", args...)
+		}
+	}
+	logf("prune start title=%q for %s pid=%d", title, d, os.Getpid())
 	deadline := time.Now().Add(d)
 	for time.Now().Before(deadline) {
-		for _, inst := range ghosttyInstances(title) {
+		insts := ghosttyInstances(title)
+		for _, inst := range insts {
 			for _, k := range children(inst) {
 				if isDefaultShell(k[1]) {
-					_ = exec.Command("kill", "-HUP", k[0]).Run()
+					err := exec.Command("kill", "-HUP", k[0]).Run()
+					logf("inst %d: HUP %s (%s) err=%v", inst, k[0], k[1], err)
+				} else {
+					logf("inst %d: keep %s (%s)", inst, k[0], k[1])
 				}
 			}
 		}
+		if len(insts) == 0 {
+			logf("no instances")
+		}
 		time.Sleep(400 * time.Millisecond)
 	}
+	logf("prune end")
 }
 
 // Focus brings the terminal window hosting pid to the front (macOS only:
@@ -326,15 +406,12 @@ func OpenHerdrClient(bin, session string, o Options) (int, error) {
 		argv = append(argv, "--session", session)
 	}
 	if o.Title == "" {
-		o.Title = "herdr"
-		if session != "" {
-			o.Title += " · " + session
-		}
+		o.Title = HerdrWindowTitle(session)
 	}
 	if err := Open(argv, o); err != nil {
 		return 0, err
 	}
-	deadline := time.Now().Add(6 * time.Second)
+	deadline := time.Now().Add(12 * time.Second)
 	for time.Now().Before(deadline) {
 		if pid := FindHerdrClient(bin, session); pid != 0 {
 			return pid, nil
@@ -344,11 +421,21 @@ func OpenHerdrClient(bin, session string, o Options) (int, error) {
 	return 0, errors.New("herdr window launched but no client process appeared")
 }
 
-// WindowTitle is the title the sidecar uses for its own window.
+// WindowTitle is the title the sidecar uses for its own window. ASCII only:
+// process-list matching happens in the C locale inside the window.
 func WindowTitle(session string) string {
-	t := "herd sidecar"
+	t := "sidecar"
 	if session != "" {
-		t += " · " + session
+		t += " (" + session + ")"
+	}
+	return t
+}
+
+// HerdrWindowTitle is the title for the herdr client window we open.
+func HerdrWindowTitle(session string) string {
+	t := "herdr"
+	if session != "" {
+		t += " (" + session + ")"
 	}
 	return t
 }

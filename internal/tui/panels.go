@@ -2,6 +2,7 @@ package tui
 
 import (
 	"fmt"
+	"os"
 	"os/exec"
 	"runtime"
 	"strings"
@@ -11,11 +12,11 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
 
-	"github.com/jamescalam/neo-herd-sidecar/internal/artifacts"
-	"github.com/jamescalam/neo-herd-sidecar/internal/gitinfo"
-	"github.com/jamescalam/neo-herd-sidecar/internal/herdr"
-	"github.com/jamescalam/neo-herd-sidecar/internal/state"
-	"github.com/jamescalam/neo-herd-sidecar/internal/term"
+	"github.com/jamescalam/sidecar/internal/artifacts"
+	"github.com/jamescalam/sidecar/internal/gitinfo"
+	"github.com/jamescalam/sidecar/internal/herdr"
+	"github.com/jamescalam/sidecar/internal/state"
+	"github.com/jamescalam/sidecar/internal/term"
 )
 
 // ── Messages ─────────────────────────────────────────────────────────────────
@@ -55,6 +56,9 @@ var _ = atomic.Bool{}
 // activeWS is the workspace the left column follows: what herdr's window
 // shows, else the cursor's workspace.
 func (m *Model) activeWS() string {
+	if !m.herdrOn() {
+		return ""
+	}
 	if m.st.FocusedWorkspaceID != "" {
 		if _, ok := m.st.Workspace(m.st.FocusedWorkspaceID); ok {
 			return m.st.FocusedWorkspaceID
@@ -71,6 +75,15 @@ func (m *Model) activeWS() string {
 func (m *Model) activeDir() string {
 	ws := m.activeWS()
 	if ws == "" {
+		if !m.herdrOn() {
+			// No herdr: the shell and git panels follow the sidecar's own
+			// directory (where it was launched), else home.
+			if d, err := os.Getwd(); err == nil && d != "/" {
+				return d
+			}
+			home, _ := os.UserHomeDir()
+			return home
+		}
 		return ""
 	}
 	if p := m.shownPane(); p != nil && p.WorkspaceID == ws && p.Dir() != "" {
@@ -87,6 +100,9 @@ func (m *Model) syncTerm() {
 	}
 	ws := m.activeWS()
 	dir := m.activeDir()
+	if ws == "" && dir != "" {
+		ws = "local" // no herdr: one shell, in the sidecar's directory
+	}
 	if ws == "" || dir == "" {
 		return
 	}

@@ -8,9 +8,9 @@ import (
 
 	"github.com/charmbracelet/lipgloss"
 
-	"github.com/jamescalam/neo-herd-sidecar/internal/herdr"
-	"github.com/jamescalam/neo-herd-sidecar/internal/layout"
-	"github.com/jamescalam/neo-herd-sidecar/internal/state"
+	"github.com/jamescalam/sidecar/internal/herdr"
+	"github.com/jamescalam/sidecar/internal/layout"
+	"github.com/jamescalam/sidecar/internal/state"
 )
 
 const (
@@ -30,7 +30,7 @@ func (m *Model) View() string {
 		return stDim.Render("starting…")
 	}
 	if m.w < minWidth || m.h < minHeight {
-		return stDim.Render(fmt.Sprintf("herd sidecar needs at least %dx%d (now %dx%d)", minWidth, minHeight, m.w, m.h))
+		return stDim.Render(fmt.Sprintf("sidecar needs at least %dx%d (now %dx%d)", minWidth, minHeight, m.w, m.h))
 	}
 	w, h := m.w, m.h
 	m.layout()
@@ -123,13 +123,15 @@ func (m *Model) headerView(w int) string {
 	if !wide {
 		sep = stDimmer.Render(" │ ")
 	}
-	brand := stBrand.Render("◆ herd sidecar")
+	brand := stBrand.Render("◆ sidecar")
 	if w < 60 {
 		brand = stBrand.Render("◆ herd")
 	}
 	session := nz(m.cfg.Session, "default")
 	var herdrPart string
 	switch {
+	case !m.herdrOn():
+		herdrPart = stDimmer.Render("herdr ext off")
 	case !m.st.Connected:
 		herdrPart = stBad.Render("herdr ○ down")
 	case m.st.Live:
@@ -137,9 +139,9 @@ func (m *Model) headerView(w int) string {
 	default:
 		herdrPart = stWarn.Render("herdr ● polling")
 	}
-	if wide && m.st.Connected {
+	if m.herdrOn() && wide && m.st.Connected {
 		herdrPart += stDim.Render("  v" + m.st.Version + " · " + session)
-	} else if !m.st.Connected && wide {
+	} else if m.herdrOn() && !m.st.Connected && wide {
 		herdrPart += stDim.Render("  " + session)
 	}
 	if m.herdrPID != 0 {
@@ -194,7 +196,21 @@ func (m *Model) headerView(w int) string {
 		parts = append(parts, stDimmer.Render(fmt.Sprintf("· %d shell", shells)))
 	}
 	if len(parts) == 0 {
-		parts = append(parts, stDim.Render("no agents in this session"))
+		if m.herdrOn() {
+			parts = append(parts, stDim.Render("no agents in this session"))
+		} else {
+			var on []string
+			for id, e := range m.ui.Extensions {
+				if e.Enabled {
+					on = append(on, id)
+				}
+			}
+			if len(on) == 0 {
+				parts = append(parts, stDim.Render("no extensions installed · sidecar install herdr"))
+			} else {
+				parts = append(parts, stDim.Render("extensions: "+strings.Join(on, ", ")))
+			}
+		}
 	}
 	left2 := " " + strings.Join(parts, "  ")
 	var right2 string
@@ -245,6 +261,7 @@ func (m *Model) listView(w, h int) string {
 	if agents > 0 {
 		title += fmt.Sprintf(" · %d", agents)
 	}
+	m.clampCursor()
 	lines, starts := m.listLines(innerW)
 	m.rowStart = starts
 	if len(lines) == 0 {
@@ -576,7 +593,20 @@ func (m *Model) footerView(w int) string {
 	default:
 		switch m.panel {
 		case panelTerm:
-			hints = []string{k("ctrl+\\", "back to herd"), k("wheel", "history"), k("drag", "copy"), stDim.Render("follows the workspace herdr shows")}
+			back, follows := "back to herd", "follows the workspace herdr shows"
+			if !m.herdrOn() {
+				back, follows = "leave shell", "runs in the sidecar's directory"
+			}
+			hints = []string{k("ctrl+\\", back), k("wheel", "history"), k("drag", "copy"), stDim.Render(follows)}
+		case panelProgram:
+			back := "back to herd"
+			if !m.herdrOn() {
+				back = "leave panel"
+			}
+			hints = []string{k("ctrl+\\", back), k("wheel", "history"), k("drag", "copy")}
+			if s := m.programSession(m.progID); s == nil || s.Exited() {
+				hints = append(hints, k("enter", "restart"))
+			}
 		case panelArtifacts:
 			hints = []string{k("j/k", "move"), k("enter", "open in browser"), k("o", "go to agent"), k("tab", "next panel"), k("esc", "back")}
 		case panelInbox:

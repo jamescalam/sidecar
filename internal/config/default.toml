@@ -1,5 +1,5 @@
-# herd-sidecar layout — the built-in default. `herd-sidecar config --print`
-# writes this file; copy it to ~/.config/herd-sidecar/config.toml and edit.
+# sidecar layout — the built-in default. `sidecar config --print`
+# writes this file; copy it to ~/.config/sidecar/config.toml and edit.
 # Reload a running sidecar with ctrl+r.
 #
 # The body between the header and footer bars is a tree of splits. Every
@@ -12,8 +12,41 @@
 # small, children with `collapse` are hidden first (1 before 2), then fills
 # shrink to their min, then the last child goes.
 #
-# Panels: herdr.agents · herdr.review · herdr.artifacts · herdr.activity · shell · git
-# (dotted names are quoted in table headers: [panels."herdr.agents"])
+# Panels: shell · git · activity (core), plus what installed extensions add:
+#   herdr     → herdr.list, herdr.artifacts         (sidecar install herdr)
+#   neoherdr  → neoherdr.inbox + the Neovim link    (sidecar install neoherdr)
+# Panels of extensions that are not installed are simply left out.
+# (dotted names are quoted in table headers: [panels."herdr.list"])
+#
+# Extensions and their settings live under [extensions.<id>]:
+#
+#   [extensions.herdr]
+#   enabled = true
+#   session = "nvim"        # herdr session ("" = herdr's default session)
+#   window = "auto"         # open a herdr client window when none runs: auto | on | off
+#
+#   [extensions.neoherdr]
+#   enabled = true
+#   cwd_sync = "focus"      # Neovim's cwd drives herdr's window: focus | reorder | both | off
+#   auto_workspace = true   # a git project with no workspace gets one, with `agent` started
+#   agent = "claude"
+#
+# Program panels: any other [panels.<id>] with a `command` (run through your
+# login shell) and/or a `script` (bash, run on creation) becomes a terminal
+# panel hosting that program; place its id in a split like any other panel.
+#
+#   [panels.btop]
+#   title = "system"         # panel title (default: the id)
+#   command = "btop"         # what to run; the panel shows "exited" when it ends
+#   script = """             # optional bash, run first (exports carry into command)
+#   export BTOP_THEME=nord
+#   """
+#   cwd = "~"                # a path, or "workspace" for one per herdr workspace
+#   restart = false          # true: start it again when it exits
+#   size = "40%"
+#   min = 8
+#
+# Program panels take keys once focused (tab / click); ctrl+\ hands them back.
 
 [bars]
 header = true
@@ -21,7 +54,7 @@ footer = true
 
 [layout.root]
 direction = "column"
-children = ["main", "herdr.activity"]
+children = ["main", "activity"]
 
 [layout.main]
 direction = "row"
@@ -36,7 +69,7 @@ direction = "column"
 size = "36%"
 min = 36
 max = 64
-children = ["herdr.agents", "herdr.review", "herdr.artifacts"]
+children = ["herdr.list", "neoherdr.inbox", "herdr.artifacts"]
 
 [panels.shell]
 size = "fill"
@@ -45,11 +78,11 @@ min = 5
 [panels.git]
 size = 6
 
-[panels."herdr.agents"]
+[panels."herdr.list"]
 size = "fill"
 min = 8
 
-[panels."herdr.review"]
+[panels."neoherdr.inbox"]
 size = "20%"
 min = 5
 collapse = 2
@@ -59,7 +92,7 @@ size = "20%"
 min = 5
 collapse = 1
 
-[panels."herdr.activity"]
+[panels."activity"]
 size = 7
 
 # Narrow windows use one column and skip the shell and git.
@@ -69,4 +102,4 @@ root = "narrow"
 
 [layout.narrow]
 direction = "column"
-children = ["herdr.agents", "herdr.review", "herdr.artifacts", "herdr.activity"]
+children = ["herdr.list", "neoherdr.inbox", "herdr.artifacts", "activity"]

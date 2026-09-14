@@ -1,4 +1,4 @@
-# neo-herd-sidecar: plan for the plan
+# sidecar: plan for the plan
 
 Status: superseded by the build (2026-09-09). The sidecar, the Neovim link and
 the herdr plugin manifest now exist in this repo and in neo-herdr.nvim; see
@@ -110,16 +110,16 @@ Bubble Tea piece, and it is dropped. Nothing else in the design depended on it.
 ## 3. Proposed shape (one repo, one binary, one Neovim mode)
 
 ```
-neo-herd-sidecar/                Go module + herdr plugin manifest (no pane)
+sidecar/                Go module + herdr plugin manifest (no pane)
   herdr-plugin.toml              actions (open sidecar, focus cwd), event hooks
-  cmd/herd-sidecar/              one binary:
+  cmd/sidecar/              one binary:
     (default)  the Bubble Tea sidecar TUI
     open       launch the TUI in a Ghostty window (used by nvim and herdr action)
     presence   print / wait on presence state (used by nvim)
     focus-cwd  map a directory to a workspace; focus or reorder it
     send       fire a comment batch at an agent (used by nvim)
   internal/herdr/                Go socket client (NDJSON one-shot + subscribe)
-  internal/presence/             unix socket + pidfile under $XDG_STATE_HOME/herd-sidecar
+  internal/presence/             unix socket + pidfile under $XDG_STATE_HOME/sidecar
   internal/tui/                  Bubble Tea: agent list (all workspaces), inbox,
                                  nvim status, handoff via tea.ExecProcess
 
@@ -148,7 +148,7 @@ for messages from Neovim (inbox mirror, "nvim is viewing X").
 | Neovim cwd change switches or reorders the TUI | `DirChanged` → `workspace.list` match → `workspace.focus` and/or `workspace.move`. Sidecar list re-sorts on the same signal | Medium, see S1, S7 |
 | Review comments from Neovim appear and execute | Existing batch → `agent.prompt` fires immediately (decided). Sidecar inbox shows what was sent, to whom, and the agent's state change | High |
 | TUI uses native Neovim bindings | Sidecar is ours: hjkl, `/`, `:`, counts, visual-style selection, all in Bubble Tea. Inside a handoff, herdr's keys apply; ship a vim-ish `[keys]` preset | High for sidecar, Medium for herdr, see S4 |
-| Initialize the TUI from Neovim | `herd-sidecar open` spawns Ghostty running the sidecar | Medium, see S2 |
+| Initialize the TUI from Neovim | `sidecar open` spawns Ghostty running the sidecar | Medium, see S2 |
 | Status window in Neovim: what is in view, current status | Events `workspace_focused`, `tab_focused`, `pane_focused`, `pane_agent_status_changed`, plus sidecar state over the presence socket. Render in a float or statusline, reusing `state.lua` | High, see S1 |
 | Detect the TUI is open, indicate subtly | Presence socket owned by the sidecar TUI. Neovim watches it with `vim.uv`, flips a statusline segment and sign colour. Fallback `pgrep` for a hand-launched `herdr` | High, see S3 |
 
@@ -167,7 +167,7 @@ Each is a half-day or less. Results go into `docs/spikes.md`.
   events identify the client? This decides whether cwd sync is focus or
   reorder, and whether Neovim's status can say what herdr's window is viewing.
 - **S2. Launching Ghostty from Neovim.** Test `open -na Ghostty --args -e
-  herd-sidecar`, `--command`, reuse of an existing window, and whether
+  sidecar`, `--command`, reuse of an existing window, and whether
   Ghostty splits can be created from outside. Confirm child exit is
   observable.
 - **S3. Presence.** Sidecar TUI holds a Unix socket; Neovim detects

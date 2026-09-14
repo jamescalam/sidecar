@@ -5,7 +5,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jamescalam/neo-herd-sidecar/internal/herdr"
+	"github.com/jamescalam/sidecar/internal/herdr"
 )
 
 func fixture() *herdr.Snapshot {

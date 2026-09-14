@@ -5,8 +5,8 @@
 set -eu
 export PATH="$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:${PATH:-}"
 mode="${1:-open}"
-bin="${HERDR_PLUGIN_ROOT:-$(dirname "$0")/..}/bin/herd-sidecar"
-[ -x "$bin" ] || bin="herd-sidecar"
+bin="${HERDR_PLUGIN_ROOT:-$(dirname "$0")/..}/bin/sidecar"
+[ -x "$bin" ] || bin="sidecar"
 session_flag=""
 # Derive the session name from the socket path herdr hands us
 # (…/herdr/sessions/<name>/herdr.sock → <name>; the default socket has none).

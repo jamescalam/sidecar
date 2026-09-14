@@ -13,7 +13,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/jamescalam/neo-herd-sidecar/internal/herdr"
+	"github.com/jamescalam/sidecar/internal/herdr"
 )
 
 // PaneState is a pane plus what the sidecar has observed about it over time.

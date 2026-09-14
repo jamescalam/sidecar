@@ -8,11 +8,11 @@ import (
 	"time"
 )
 
-// liveClient returns a client for the session named by $HERD_SIDECAR_TEST_SESSION
+// liveClient returns a client for the session named by $SIDECAR_TEST_SESSION
 // (default "nvim") or skips when no server answers.
 func liveClient(t *testing.T) *Client {
 	t.Helper()
-	session := os.Getenv("HERD_SIDECAR_TEST_SESSION")
+	session := os.Getenv("SIDECAR_TEST_SESSION")
 	if session == "" {
 		session = "nvim"
 	}

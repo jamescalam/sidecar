@@ -72,7 +72,7 @@ func TestRoundTrip(t *testing.T) {
 		t.Fatal("no bye delivered")
 	}
 	srv.Close()
-	if _, err := os.Stat(filepath.Join(dir, "herd-sidecar", "t.sock")); !os.IsNotExist(err) {
+	if _, err := os.Stat(filepath.Join(dir, "sidecar", "t.sock")); !os.IsNotExist(err) {
 		t.Fatal("socket should be removed on Close")
 	}
 	if _, running := Status("t"); running {
