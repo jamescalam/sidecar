@@ -9,24 +9,15 @@ import (
 	"github.com/charmbracelet/lipgloss"
 
 	"github.com/jamescalam/neo-herd-sidecar/internal/herdr"
+	"github.com/jamescalam/neo-herd-sidecar/internal/layout"
 	"github.com/jamescalam/neo-herd-sidecar/internal/state"
 )
 
 const (
-	minWidth   = 30
-	minHeight  = 12
-	activityH  = 7 // including borders
-	headerH    = 2
-	footerH    = 1
-	inboxMinH  = 5
-	inboxFrac  = 0.20
-	artMinH    = 5
-	artFrac    = 0.20
-	gitH       = 6 // including borders
-	twoColMinW = 100
-	rightMinW  = 36
-	rightMaxW  = 64
-	rightFrac  = 0.36
+	minWidth  = 30
+	minHeight = 12
+	headerH   = 2
+	footerH   = 1
 )
 
 // View composes the screen. Wide windows get two columns: the shell for the
@@ -43,64 +34,30 @@ func (m *Model) View() string {
 	}
 	w, h := m.w, m.h
 	m.layout()
-	g := geometry{}
-	bodyH := h - headerH - footerH - activityH
-	if bodyH < 10 {
-		bodyH = 10
-	}
-	g.actY, g.actH = headerH+bodyH+1, activityH-2
-	g.twoCol = m.terms != nil && w >= twoColMinW
 
-	// Right (or only) column: herd over inbox over artifacts.
-	colW := w
-	colX := 0
-	if g.twoCol {
-		colW = max(rightMinW, min(int(float64(w)*rightFrac), rightMaxW))
-		colX = w - colW
+	// The header and footer are fixed rails; the layout tree owns the body.
+	top, bodyH := 0, h
+	if m.ui.Header {
+		top, bodyH = headerH, bodyH-headerH
 	}
-	// Short windows drop the artifacts panel, then the inbox, before the herd
-	// list would fall under eight rows.
-	inboxH := max(inboxMinH, int(float64(bodyH)*inboxFrac))
-	artH := max(artMinH, int(float64(bodyH)*artFrac))
-	if bodyH-inboxH-artH < 8 {
-		artH = 0
+	if m.ui.Footer {
+		bodyH -= footerH
 	}
-	if bodyH-inboxH-artH < 8 {
-		inboxH = 0
-	}
-	listH := bodyH - inboxH - artH
-	g.rightX, g.rightW = colX, colW
-	g.listX, g.listY, g.listW, g.listH = colX+2, headerH+1, colW-4, listH-2
-	parts := []string{m.listView(colW, listH)}
-	if inboxH > 0 {
-		g.inboxY, g.inboxH = headerH+listH+1, inboxH-2
-		parts = append(parts, m.inboxView(colW, inboxH))
-	}
-	if artH > 0 {
-		g.artY, g.artH = headerH+listH+inboxH+1, artH-2
-		parts = append(parts, m.artifactsView(colW, artH))
-	}
-	column := lipgloss.JoinVertical(lipgloss.Left, parts...)
+	res := m.tree.Resolve(layout.Rect{X: 0, Y: top, W: w, H: max(bodyH, 1)})
+	m.geom = geometry{res: res}
+	m.ensureFocus()
 
-	var body string
-	if g.twoCol {
-		leftW := w - colW
-		termH := bodyH - gitH
-		g.termX, g.termY, g.termW, g.termH = 2, headerH+1, leftW-4, termH-2
-		g.gitY, g.gitH = headerH+termH+1, gitH-2
-		left := lipgloss.JoinVertical(lipgloss.Left, m.termView(leftW, termH), m.gitView(leftW, gitH))
-		body = lipgloss.JoinHorizontal(lipgloss.Top, left, column)
-	} else {
-		body = column
+	var parts []string
+	if m.ui.Header {
+		parts = append(parts, m.headerView(w))
 	}
-	m.geom = g
-
-	header := m.headerView(w)
-	activity := m.activityView(w, activityH)
-	footer := m.footerView(w)
-	base := fitBlock(lipgloss.JoinVertical(lipgloss.Left, header, body, activity, footer), w, h)
+	parts = append(parts, m.renderNode(res.Root, &res))
+	if m.ui.Footer {
+		parts = append(parts, m.footerView(w))
+	}
+	base := fitBlock(lipgloss.JoinVertical(lipgloss.Left, parts...), w, h)
 	if m.mode == modeOutput {
-		return fitBlock(lipgloss.JoinVertical(lipgloss.Left, m.outputScreen(w, h-1), footer), w, h)
+		return fitBlock(lipgloss.JoinVertical(lipgloss.Left, m.outputScreen(w, h-1), m.footerView(w)), w, h)
 	}
 	if ov := m.overlayView(); ov != "" {
 		return overlay(base, ov, w, h)
@@ -619,7 +576,7 @@ func (m *Model) footerView(w int) string {
 	default:
 		switch m.panel {
 		case panelTerm:
-			hints = []string{k("ctrl+\\", "back to herd"), stDim.Render("shell follows the workspace herdr shows")}
+			hints = []string{k("ctrl+\\", "back to herd"), k("wheel", "history"), k("drag", "copy"), stDim.Render("follows the workspace herdr shows")}
 		case panelArtifacts:
 			hints = []string{k("j/k", "move"), k("enter", "open in browser"), k("o", "go to agent"), k("tab", "next panel"), k("esc", "back")}
 		case panelInbox:
@@ -634,7 +591,7 @@ func (m *Model) footerView(w int) string {
 				}
 				hints = []string{k("⏎", fold), k("f", "focus in herdr"), k("n", "new chat"), k("w", "new workspace"), k("H", "herdr"), k("?", "help"), k("q", "quit")}
 			} else {
-				hints = []string{k("⏎", "show in herdr"), k("t", "shell"), k("H", "herdr window"), k("p", "prompt"), k("y", "enter"), k("a", "keys"), k("r", "read"), k("/", "filter"), k("?", "help"), k("q", "quit")}
+				hints = []string{k("⏎", "open chat"), k("t", "shell"), k("H", "herdr window"), k("p", "prompt"), k("y", "enter"), k("a", "keys"), k("r", "read"), k("/", "filter"), k("?", "help"), k("q", "quit")}
 			}
 		}
 	}

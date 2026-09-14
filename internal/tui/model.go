@@ -15,8 +15,11 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 
 	"github.com/jamescalam/neo-herd-sidecar/internal/artifacts"
+	"github.com/jamescalam/neo-herd-sidecar/internal/config"
 	"github.com/jamescalam/neo-herd-sidecar/internal/gitinfo"
 	"github.com/jamescalam/neo-herd-sidecar/internal/herdr"
+	"github.com/jamescalam/neo-herd-sidecar/internal/launch"
+	"github.com/jamescalam/neo-herd-sidecar/internal/layout"
 	"github.com/jamescalam/neo-herd-sidecar/internal/presence"
 	"github.com/jamescalam/neo-herd-sidecar/internal/state"
 	"github.com/jamescalam/neo-herd-sidecar/internal/term"
@@ -86,18 +89,45 @@ type Config struct {
 	HerdrWindow string
 	// Shell enables the terminal panel (one shell per workspace).
 	Shell bool
+	// AutoWorkspace creates a herdr workspace (and starts AgentKind in it)
+	// when Neovim reports a git project that has no workspace yet.
+	AutoWorkspace bool
+	AgentKind     string
+	// UI is the layout configuration (bars + panel tree); nil = built-in default.
+	UI *config.Config
 }
 
-// geometry remembers where panels were drawn, for mouse hit-testing.
+// geometry remembers where panels were drawn, for mouse hit-testing and
+// focus cycling: the layout result of the last View.
 type geometry struct {
-	listX, listY, listW, listH int // inner herd-list area
-	inboxY, inboxH             int // inner inbox rows
-	artY, artH                 int // inner artifact rows
-	actY, actH                 int
-	termX, termY, termW, termH int // inner shell area (0 when hidden)
-	gitY, gitH                 int
-	rightX, rightW             int // the herd column (0 = single column)
-	twoCol                     bool
+	res layout.Result
+}
+
+// rect is a visible panel's inner (drawable) area.
+func (g geometry) rect(id string) (layout.Rect, bool) {
+	r, ok := g.res.Rects[id]
+	if !ok {
+		return layout.Rect{}, false
+	}
+	return r.Inner(), true
+}
+
+func (g geometry) has(id string) bool { _, ok := g.res.Rects[id]; return ok }
+
+// innerH is a visible panel's inner height (0 when hidden).
+func (g geometry) innerH(id string) int {
+	r, _ := g.rect(id)
+	return r.H
+}
+
+// at is the panel whose inner area holds the cell, or "".
+func (g geometry) at(x, y int) string {
+	for _, id := range g.res.Order {
+		if r, ok := g.rect(id); ok && r.Contains(x, y) {
+			return id
+		}
+	}
+	return ""
 }
 
 // Model is the Bubble Tea model.
@@ -113,6 +143,8 @@ type Model struct {
 	mode  Mode
 	panel Panel
 	geom  geometry
+	ui    *config.Config
+	tree  *layout.Tree // ui.Tree with the runtime enable/disable applied
 
 	rows       []row
 	rowStart   []int
@@ -147,11 +179,20 @@ type Model struct {
 	termDir     string
 	termErr     string
 	termPending atomic.Bool
-	gitInfo     *gitinfo.Info
-	gitErr      error
-	gitDir      string
-	gitAt       time.Time
-	gitBusy     bool
+	// Drag-to-copy selection in the shell panel.
+	termSel       *term.Selection
+	termSelActive bool
+	termSelUntil  time.Time
+	gitInfo       *gitinfo.Info
+	gitErr        error
+	gitDir        string
+	gitAt         time.Time
+	gitBusy       bool
+
+	// Auto-created workspaces for Neovim projects: root → last attempt.
+	autoWSAt   map[string]time.Time
+	autoWSBusy bool
+	nvimKind   string // agent kind Neovim asked for (hello), else cfg.AgentKind
 
 	// Artifacts agents published, scanned from their recent output.
 	arts      *artifacts.Store
@@ -204,6 +245,12 @@ func New(cfg Config) *Model {
 	if cfg.HerdrWindow == "" {
 		cfg.HerdrWindow = "auto"
 	}
+	if cfg.AgentKind == "" {
+		cfg.AgentKind = "claude"
+	}
+	if cfg.UI == nil {
+		cfg.UI = config.Default()
+	}
 	kinds := cfg.Kinds
 	if len(kinds) == 0 {
 		kinds = defaultKinds
@@ -226,10 +273,12 @@ func New(cfg Config) *Model {
 		arts:       artifacts.NewStore(),
 		artScanAt:  map[string]time.Time{},
 		artRev:     map[string]uint64{},
+		autoWSAt:   map[string]time.Time{},
 	}
 	if cfg.Shell {
 		m.terms = term.NewManager(m.termNotify)
 	}
+	m.useConfig(cfg.UI)
 	m.input = textinput.New()
 	m.input.Prompt = "› "
 	m.input.CharLimit = 512
@@ -296,6 +345,8 @@ func (m *Model) Init() tea.Cmd {
 		m.herdrBusy = true
 		cmds = append(cmds, m.findHerdrCmd(m.cfg.HerdrWindow == "on"))
 	}
+	// Ghostty may restore a stray default-shell window beside ours; close it.
+	go launch.PruneDefaultShells(launch.WindowTitle(m.cfg.Session), 10*time.Second)
 	return tea.Batch(cmds...)
 }
 

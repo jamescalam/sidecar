@@ -15,6 +15,8 @@ import (
 	"github.com/charmbracelet/x/ansi"
 	"github.com/charmbracelet/x/vt"
 	"github.com/creack/pty"
+
+	"github.com/jamescalam/neo-herd-sidecar/internal/launch"
 )
 
 // Session is one shell in one pty, mirrored into an emulator.
@@ -29,6 +31,7 @@ type Session struct {
 	pty    *os.File
 	cmd    *exec.Cmd
 	w, h   int
+	offset int // lines scrolled into history (0 = live)
 	closed bool
 	exited bool
 	err    error
@@ -47,9 +50,9 @@ func Start(dir string, w, h int, notify func()) (*Session, error) {
 	}
 	cmd := exec.Command(shell, "-l")
 	cmd.Dir = dir
-	cmd.Env = append(os.Environ(), "TERM=xterm-256color", "COLORTERM=truecolor", "HERD_SIDECAR=1")
-	// Drop herdr's pane identity: this shell is not one of herdr's panes.
-	cmd.Env = withoutPrefix(cmd.Env, "HERDR_")
+	// Not a herdr pane, and not inside Neovim (whose VIMRUNTIME would break
+	// any Vim started here) — see launch.CleanEnv.
+	cmd.Env = append(launch.CleanEnv(), "TERM=xterm-256color", "COLORTERM=truecolor", "HERD_SIDECAR=1")
 	f, err := pty.StartWithSize(cmd, &pty.Winsize{Cols: uint16(w), Rows: uint16(h)})
 	if err != nil {
 		return nil, err
@@ -76,16 +79,6 @@ func Start(dir string, w, h int, notify func()) (*Session, error) {
 		}
 	}()
 	return s, nil
-}
-
-func withoutPrefix(env []string, prefix string) []string {
-	out := env[:0:0]
-	for _, e := range env {
-		if !strings.HasPrefix(e, prefix) {
-			out = append(out, e)
-		}
-	}
-	return out
 }
 
 // drainResponses forwards what the emulator itself wants to send to the
@@ -148,6 +141,7 @@ func (s *Session) Resize(w, h int) {
 		return
 	}
 	s.w, s.h = w, h
+	s.offset = 0
 	s.em.Resize(w, h)
 	s.mu.Unlock()
 	_ = pty.Setsize(s.pty, &pty.Winsize{Cols: uint16(w), Rows: uint16(h)})
@@ -174,11 +168,16 @@ func (s *Session) Exited() bool {
 	return s.exited
 }
 
-// Lines renders the screen as styled lines (exactly h of them). When cursor
-// is set the cell under the cursor is drawn in reverse video.
-func (s *Session) Lines(cursor bool) []string {
+// Lines renders the visible rows as styled lines (exactly h of them). When
+// cursor is set the cell under the cursor is drawn in reverse video; sel, if
+// any, is highlighted the same way. A scrolled view or a selection renders
+// from cells; the live, unselected screen uses the emulator's renderer.
+func (s *Session) Lines(cursor bool, sel *Selection) []string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.offset > 0 || sel != nil {
+		return s.renderCells(cursor, sel)
+	}
 	raw := s.em.Render()
 	lines := strings.Split(raw, "\n")
 	for len(lines) < s.h {

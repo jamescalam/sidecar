@@ -71,8 +71,7 @@ func TestViewSizes(t *testing.T) {
 		checkFrame(t, "list", frame, sz[0], sz[1])
 		plain := ansi.Strip(frame)
 		wants := []string{"herd", "spark", "reviewer", "needs you", "activity"}
-		bodyH := sz[1] - headerH - footerH - activityH
-		if bodyH-max(inboxMinH, int(float64(bodyH)*inboxFrac)) >= 8 {
+		if m.geom.has("herdr.review") {
 			wants = append(wants, "inbox")
 		}
 		for _, want := range wants {
@@ -138,8 +137,8 @@ func TestTwoColumnLayout(t *testing.T) {
 			t.Errorf("two-column frame lacks %q", want)
 		}
 	}
-	if !m2.geom.twoCol || m2.geom.termW < 40 {
-		t.Errorf("geometry: %+v", m2.geom)
+	if r, ok := m2.geom.rect("shell"); !ok || r.W < 40 {
+		t.Errorf("geometry: %+v", m2.geom.res.Rects)
 	}
 	m2.Close()
 }

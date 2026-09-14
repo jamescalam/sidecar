@@ -59,6 +59,9 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 		}
 		m.syncTerm()
+		if m.termSel != nil && !m.termSelActive && m.now.After(m.termSelUntil) {
+			m.termSel = nil
+		}
 		// Backstop snapshot every 30s, and a reconnect probe when down.
 		if !m.refreshing && !m.inExec {
 			if !m.st.Connected && m.now.Second()%3 == 0 {
@@ -98,12 +101,22 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.st.Log(state.LevelGood, fmt.Sprintf("connected to herdr %s (%d agents)", msg.snap.Version, len(msg.snap.Agents)), "", "")
 		}
 		m.rebuildRows()
+		selected := false
 		if m.pendingSelect != "" && m.selectPane(m.pendingSelect) {
 			m.pendingSelect = ""
+			selected = true
+		}
+		var follow tea.Cmd
+		if m.st.Nvim.Connected && !selected {
+			follow = m.afterNvimView() // a new workspace may now match Neovim's project
+		} else if m.st.Nvim.Connected && m.st.Nvim.Workspace != "" {
+			m.st.Pinned = m.st.Nvim.Workspace
+			m.rebuildRows()
+			m.selectPane(m.cursorPaneID())
 		}
 		m.syncTerm()
 		m.markDirty()
-		return m, m.titleCmd()
+		return m, tea.Batch(m.titleCmd(), follow)
 
 	case inboxMsg:
 		m.st.AddInbox(msg.item)
@@ -232,14 +245,27 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case agentStartedMsg:
 		m.serverBusy = false
+		if msg.autoRoot != "" {
+			m.autoWSBusy = false
+		}
 		if msg.err != nil {
-			m.flashMsg("start agent failed: "+msg.err.Error(), state.LevelBad)
-			m.st.Log(state.LevelBad, "start agent failed: "+msg.err.Error(), msg.pane, "")
+			what := "start agent failed: "
+			if msg.autoRoot != "" {
+				what = "workspace for " + filepath.Base(msg.autoRoot) + ": "
+			}
+			m.flashMsg(what+msg.err.Error(), state.LevelBad)
+			m.st.Log(state.LevelBad, what+msg.err.Error(), msg.pane, "")
 			return m, m.refreshCmd()
 		}
-		m.flashMsg("started "+msg.name+" in "+msg.pane, state.LevelGood)
-		m.st.Log(state.LevelGood, "started "+msg.name+" in "+m.whereOf(msg.pane), msg.pane, "")
+		if msg.autoRoot != "" {
+			m.flashMsg("workspace "+filepath.Base(msg.autoRoot)+" ready · "+msg.name, state.LevelGood)
+			m.st.Log(state.LevelGood, "created workspace "+filepath.Base(msg.autoRoot)+" for nvim · started "+msg.name, msg.pane, msg.autoLabel)
+		} else {
+			m.flashMsg("started "+msg.name+" in "+msg.pane, state.LevelGood)
+			m.st.Log(state.LevelGood, "started "+msg.name+" in "+m.whereOf(msg.pane), msg.pane, "")
+		}
 		m.pendingSelect = msg.pane
+		m.refreshing = true
 		return m, m.refreshCmd()
 
 	case serverUpMsg:
@@ -340,6 +366,9 @@ func (m *Model) handlePresence(pm presenceMsg) tea.Cmd {
 		m.nvimConns = m.srvClients("nvim")
 		m.st.Log(state.LevelNvim, fmt.Sprintf("%s connected (pid %d)", nz(msg.Client, "client"), msg.PID), "", "")
 		if msg.Client == "nvim" {
+			if msg.Kind != "" {
+				m.nvimKind = msg.Kind
+			}
 			v := m.st.Nvim
 			v.Connected = true
 			v.Clients = m.nvimConns
@@ -477,6 +506,14 @@ func (m *Model) handlePresence(pm presenceMsg) tea.Cmd {
 
 type inboxMsg struct{ item state.InboxItem }
 
+// cursorPaneID is the pane under the cursor, or "".
+func (m *Model) cursorPaneID() string {
+	if p := m.cursorPane(); p != nil {
+		return p.PaneID
+	}
+	return ""
+}
+
 func (m *Model) srvClients(kind string) int {
 	if m.srv == nil {
 		return 0
@@ -489,7 +526,7 @@ func (m *Model) srvClients(kind string) int {
 func (m *Model) afterNvimView() tea.Cmd {
 	ws := m.st.Nvim.Workspace
 	if ws == "" {
-		return nil
+		return m.maybeAutoWorkspace()
 	}
 	changed := m.st.Pinned != ws
 	m.st.Pinned = ws
@@ -505,6 +542,38 @@ func (m *Model) afterNvimView() tea.Cmd {
 		cmds = append(cmds, m.syncCwdCmd(ws))
 	}
 	return tea.Batch(cmds...)
+}
+
+// maybeAutoWorkspace creates a workspace + agent for the git project Neovim
+// is in when no workspace matches it. Once per root; failures are not
+// retried for ten minutes.
+func (m *Model) maybeAutoWorkspace() tea.Cmd {
+	if !m.cfg.AutoWorkspace || !m.st.Connected || m.autoWSBusy || !m.st.Nvim.Connected {
+		return nil
+	}
+	root := m.st.Nvim.Root
+	if root == "" || root == "/" {
+		return nil
+	}
+	if home, err := os.UserHomeDir(); err == nil && (root == home || !strings.HasPrefix(root, home+"/")) {
+		return nil // only projects under $HOME, never $HOME itself
+	}
+	if strings.Count(strings.Trim(root, "/"), "/") < 2 {
+		return nil // too shallow to be a project (~/x)
+	}
+	if last, ok := m.autoWSAt[root]; ok && m.now.Sub(last) < 10*time.Minute {
+		return nil
+	}
+	kind := m.nvimKind
+	if kind == "" {
+		kind = m.cfg.AgentKind
+	}
+	m.autoWSAt[root] = m.now
+	m.autoWSBusy = true
+	label := filepath.Base(root)
+	m.flashMsg("creating workspace "+label+" with "+kind+"…", state.LevelNvim)
+	m.st.Log(state.LevelNvim, "nvim opened "+label+" — creating a workspace and starting "+kind, "", "")
+	return m.autoWorkspaceCmd(root, kind, m.uniqueName(kind))
 }
 
 func (m *Model) pushSummary() {
@@ -556,10 +625,13 @@ func (m *Model) keyList(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.mode = modeHelp
 		return m, nil
 	case "tab":
-		m.panel = (m.panel + 1) % panelCount
+		m.cyclePanel(1)
 		return m, nil
 	case "shift+tab":
-		m.panel = (m.panel + panelCount - 1) % panelCount
+		m.cyclePanel(-1)
+		return m, nil
+	case "ctrl+r":
+		m.reloadConfig()
 		return m, nil
 	case "i":
 		m.panel = panelInbox
@@ -573,6 +645,10 @@ func (m *Model) keyList(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case "t":
 		if m.terms == nil {
 			m.flashMsg("shell panel is off (--no-shell)", state.LevelWarn)
+			return m, nil
+		}
+		if !m.geom.has("shell") {
+			m.flashMsg("the shell panel is hidden in this layout", state.LevelWarn)
 			return m, nil
 		}
 		if s := m.terms.Get(m.termKey); s != nil && s.Exited() {
@@ -710,11 +786,9 @@ func (m *Model) keyList(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			m.kindIx = 0
 			return m, nil
 		}
-		// Show the agent in the herdr window; enter again brings it forward.
-		if r.pane.PaneID == m.st.FocusedPaneID {
-			return m, m.herdrWindowCmd(true)
-		}
-		return m, m.steerCmd(r.pane)
+		// Open the chat: show it in the herdr window and bring that window
+		// to the front.
+		return m, tea.Batch(m.steerCmd(r.pane), m.herdrWindowCmd(true))
 	case "A":
 		p := m.selectedPane()
 		if p == nil || !p.IsAgent() {
@@ -1078,16 +1152,37 @@ func (m *Model) keyOutput(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 
 // keyTerm forwards keys to the shell; ctrl+\ (or ctrl+]) returns to the herd.
 func (m *Model) keyTerm(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	sess := m.terms.Get(m.termKey)
 	switch msg.String() {
 	case "ctrl+\\", "ctrl+]":
 		m.panel = panelList
 		return m, nil
+	case "shift+up", "shift+pgup":
+		if sess != nil {
+			n := 3
+			if msg.String() == "shift+pgup" {
+				n = max(3, m.geom.innerH("shell"))
+			}
+			sess.Scroll(n)
+		}
+		return m, nil
+	case "shift+down", "shift+pgdown":
+		if sess != nil {
+			n := 3
+			if msg.String() == "shift+pgdown" {
+				n = max(3, m.geom.innerH("shell"))
+			}
+			sess.Scroll(-n)
+		}
+		return m, nil
 	}
-	sess := m.terms.Get(m.termKey)
 	if sess == nil || sess.Exited() {
 		m.panel = panelList
 		return m, nil
 	}
+	// Typing returns to the live screen and drops any selection highlight.
+	sess.ScrollTo(0)
+	m.termSel, m.termSelActive = nil, false
 	if b, ok := term.Encode(msg); ok {
 		if err := sess.Write(b); err != nil {
 			m.flashMsg("shell: "+err.Error(), state.LevelBad)
@@ -1162,7 +1257,7 @@ func (m *Model) inboxAt(i int) *state.InboxItem {
 }
 
 func (m *Model) keyActivity(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
-	maxOff := max(0, len(m.st.Activity)-m.geom.actH)
+	maxOff := max(0, len(m.st.Activity)-m.geom.innerH("herdr.activity"))
 	switch msg.String() {
 	case "j", "down":
 		if m.actOffset > 0 {
@@ -1194,13 +1289,15 @@ func (m *Model) handleMouse(msg tea.MouseMsg) tea.Cmd {
 		}
 		return nil
 	}
-	g := m.geom
-	inRight := !g.twoCol || msg.X >= g.rightX
-	inList := inRight && msg.X >= g.listX && msg.X < g.listX+g.listW && msg.Y >= g.listY && msg.Y < g.listY+g.listH
-	inInbox := inRight && g.inboxH > 0 && msg.Y >= g.inboxY && msg.Y < g.inboxY+g.inboxH
-	inArt := inRight && g.artH > 0 && msg.Y >= g.artY && msg.Y < g.artY+g.artH
-	inTerm := g.twoCol && g.termH > 0 && msg.X >= g.termX && msg.X < g.termX+g.termW && msg.Y >= g.termY && msg.Y < g.termY+g.termH
-	inAct := msg.Y >= g.actY && msg.Y < g.actY+g.actH
+	hit := m.geom.at(msg.X, msg.Y)
+	inList, inInbox, inArt, inTerm, inAct := hit == "herdr.agents", hit == "herdr.review", hit == "herdr.artifacts", hit == "shell", hit == "herdr.activity"
+	list, _ := m.geom.rect("herdr.agents")
+	inbox, _ := m.geom.rect("herdr.review")
+	art, _ := m.geom.rect("herdr.artifacts")
+	act, _ := m.geom.rect("herdr.activity")
+	if cmd, handled := m.termMouse(msg, inTerm); handled {
+		return cmd
+	}
 	switch msg.Button {
 	case tea.MouseButtonWheelUp:
 		switch {
@@ -1215,7 +1312,7 @@ func (m *Model) handleMouse(msg tea.MouseMsg) tea.Cmd {
 				m.artCursor--
 			}
 		case inAct:
-			if m.actOffset < max(0, len(m.st.Activity)-g.actH) {
+			if m.actOffset < max(0, len(m.st.Activity)-act.H) {
 				m.actOffset++
 			}
 		}
@@ -1243,7 +1340,7 @@ func (m *Model) handleMouse(msg tea.MouseMsg) tea.Cmd {
 		switch {
 		case inList:
 			m.panel = panelList
-			line := msg.Y - g.listY + m.listOffset
+			line := msg.Y - list.Y + m.listOffset
 			for i := len(m.rowStart) - 1; i >= 0; i-- {
 				if line >= m.rowStart[i] {
 					m.cursor = i
@@ -1251,19 +1348,31 @@ func (m *Model) handleMouse(msg tea.MouseMsg) tea.Cmd {
 				}
 			}
 			m.clampCursor()
-			if r := m.selected(); r != nil && r.kind == rowWorkspace && msg.X < g.listX+3 {
-				m.toggleCollapse(r.ws.WorkspaceID)
+			r := m.selected()
+			if r == nil {
+				return nil
+			}
+			if r.kind == rowWorkspace {
+				if msg.X < list.X+3 {
+					m.toggleCollapse(r.ws.WorkspaceID)
+				}
+				return nil
+			}
+			// A click on a chat opens it like enter does: show it in the herdr
+			// window and bring that window to the front.
+			if r.pane.IsAgent() {
+				return tea.Batch(m.steerCmd(r.pane), m.herdrWindowCmd(true))
 			}
 			return nil
 		case inInbox:
 			m.panel = panelInbox
-			i := msg.Y - g.inboxY
+			i := msg.Y - inbox.Y
 			if i >= 0 && i < len(m.st.Inbox) {
 				m.inboxCursor = i
 			}
 		case inArt:
 			m.panel = panelArtifacts
-			i := msg.Y - g.artY
+			i := msg.Y - art.Y
 			list := m.arts.List()
 			if i >= 0 && i < len(list) {
 				m.artCursor = i
@@ -1281,6 +1390,66 @@ func (m *Model) handleMouse(msg tea.MouseMsg) tea.Cmd {
 		}
 	}
 	return nil
+}
+
+// termMouse handles the shell panel's mouse: wheel scrolls history, a left
+// drag selects text and copies it (cleaned) to the clipboard on release.
+func (m *Model) termMouse(msg tea.MouseMsg, inTerm bool) (tea.Cmd, bool) {
+	if m.terms == nil {
+		return nil, false
+	}
+	sess := m.terms.Get(m.termKey)
+	if sess == nil {
+		return nil, false
+	}
+	tr, _ := m.geom.rect("shell")
+	cell := func() term.Point {
+		x := min(max(msg.X-tr.X, 0), tr.W-1)
+		y := min(max(msg.Y-tr.Y, 0), tr.H-1)
+		return term.Point{X: x, Line: sess.AbsLine(y)}
+	}
+	switch {
+	case msg.Button == tea.MouseButtonWheelUp && inTerm:
+		sess.Scroll(3)
+		return nil, true
+	case msg.Button == tea.MouseButtonWheelDown && inTerm:
+		sess.Scroll(-3)
+		return nil, true
+	case msg.Button == tea.MouseButtonLeft && msg.Action == tea.MouseActionPress && inTerm:
+		m.panel = panelTerm
+		p := cell()
+		m.termSel = &term.Selection{A: p, B: p}
+		m.termSelActive = true
+		return nil, true
+	case m.termSelActive && msg.Action == tea.MouseActionMotion:
+		m.termSel.B = cell()
+		return nil, true
+	case m.termSelActive && msg.Action == tea.MouseActionRelease:
+		m.termSelActive = false
+		m.termSel.B = cell()
+		if m.termSel.Empty() {
+			m.termSel = nil
+			return nil, true
+		}
+		text := term.CleanSelection(sess.Extract(*m.termSel))
+		m.termSelUntil = time.Now().Add(1500 * time.Millisecond)
+		if text == "" {
+			m.termSel = nil
+			return nil, true
+		}
+		if err := copyClipboard(text); err != nil {
+			m.flashMsg("copy failed: "+err.Error(), state.LevelBad)
+			return nil, true
+		}
+		lines := strings.Count(text, "\n") + 1
+		if lines == 1 {
+			m.flashMsg(fmt.Sprintf("copied %d chars", len([]rune(text))), state.LevelGood)
+		} else {
+			m.flashMsg(fmt.Sprintf("copied %d lines", lines), state.LevelGood)
+		}
+		return nil, true
+	}
+	return nil, false
 }
 
 // ── helpers ──────────────────────────────────────────────────────────────────

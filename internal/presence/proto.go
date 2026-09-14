@@ -27,6 +27,10 @@ type Message struct {
 	Version string `json:"version,omitempty"`
 	Session string `json:"session,omitempty"`
 
+	// Kind is the client's default agent kind (hello), used when the sidecar
+	// creates workspaces on the client's behalf.
+	Kind string `json:"kind,omitempty"`
+
 	// view — what the client is looking at
 	Cwd     string `json:"cwd,omitempty"`
 	Root    string `json:"root,omitempty"`

@@ -1,0 +1,72 @@
+# herd-sidecar layout — the built-in default. `herd-sidecar config --print`
+# writes this file; copy it to ~/.config/herd-sidecar/config.toml and edit.
+# Reload a running sidecar with ctrl+r.
+#
+# The body between the header and footer bars is a tree of splits. Every
+# [layout.<name>] is a split — direction "row" (left → right) or "column"
+# (top → bottom) — whose children are other splits or panels, in order. The
+# split named `root` is the top. Leaving a panel out hides it.
+#
+# Sizes: "fill" shares what fixed siblings leave, "36%" of the parent,
+# or a number of rows / columns. min and max clamp. When the window is too
+# small, children with `collapse` are hidden first (1 before 2), then fills
+# shrink to their min, then the last child goes.
+#
+# Panels: herdr.agents · herdr.review · herdr.artifacts · herdr.activity · shell · git
+# (dotted names are quoted in table headers: [panels."herdr.agents"])
+
+[bars]
+header = true
+footer = true
+
+[layout.root]
+direction = "column"
+children = ["main", "herdr.activity"]
+
+[layout.main]
+direction = "row"
+children = ["left", "right"]
+
+[layout.left]
+direction = "column"
+children = ["shell", "git"]
+
+[layout.right]
+direction = "column"
+size = "36%"
+min = 36
+max = 64
+children = ["herdr.agents", "herdr.review", "herdr.artifacts"]
+
+[panels.shell]
+size = "fill"
+min = 5
+
+[panels.git]
+size = 6
+
+[panels."herdr.agents"]
+size = "fill"
+min = 8
+
+[panels."herdr.review"]
+size = "20%"
+min = 5
+collapse = 2
+
+[panels."herdr.artifacts"]
+size = "20%"
+min = 5
+collapse = 1
+
+[panels."herdr.activity"]
+size = 7
+
+# Narrow windows use one column and skip the shell and git.
+[[when]]
+max_width = 99
+root = "narrow"
+
+[layout.narrow]
+direction = "column"
+children = ["herdr.agents", "herdr.review", "herdr.artifacts", "herdr.activity"]

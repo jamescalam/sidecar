@@ -38,15 +38,22 @@ func Open(argv []string, o Options) error {
 	}
 	switch term {
 	case "ghostty":
-		// A fresh Ghostty instance opens its default shell window in addition to
-		// the -e command unless the initial window is disabled, so every launch
-		// would arrive as two tabs (one of them a plain shell) without this.
 		if runtime.GOOS == "darwin" {
-			args := []string{"-na", "Ghostty.app", "--args", "--title=" + title, "--initial-window=false", "-e"}
+			// Each launch is a new Ghostty instance. Launching while a previous
+			// instance of ours is still shutting down makes Ghostty misbehave
+			// (no window at all, or stray default-shell windows restored), so
+			// reap leftovers first, then prune any default shell that appears
+			// beside our command for a few seconds.
+			reapOrphanInstances(title)
+			args := []string{"-na", "Ghostty.app", "--args", "--title=" + title, "-e"}
 			args = append(args, argv...)
-			return run("open", args...)
+			if err := run("open", args...); err != nil {
+				return err
+			}
+			go PruneDefaultShells(title, 8*time.Second)
+			return nil
 		}
-		args := []string{"--title=" + title, "--initial-window=false", "-e"}
+		args := []string{"--title=" + title, "-e"}
 		args = append(args, argv...)
 		return start("ghostty", args...)
 	case "kitty":
@@ -93,13 +100,31 @@ func detectTerminal() string {
 	return "ghostty"
 }
 
-// CleanEnv is the current environment without herdr's pane identity. Anything
-// the sidecar spawns — terminal windows, herdr clients, shells — must not look
-// like it runs inside a herdr pane, or herdr refuses to start ("nested herdr").
+// neovimVars are what Neovim exports to its children. A sidecar opened from
+// Neovim inherits them, and any Vim started in one of our shells would then
+// load Neovim's runtime instead of its own — no defaults.vim, vi-compatible
+// mode, and a screen of E10/E15 errors from Neovim's plugin files.
+var neovimVars = map[string]bool{
+	"VIM": true, "VIMRUNTIME": true, "MYVIMRC": true, "MYGVIMRC": true,
+	"NVIM": true, "NVIM_LOG_FILE": true, "NVIM_LISTEN_ADDRESS": true,
+}
+
+// CleanEnv is the current environment without herdr's pane identity or
+// Neovim's runtime variables. Anything the sidecar spawns — terminal windows,
+// herdr clients, shells — must not look like it runs inside a herdr pane (or
+// herdr refuses to start, "nested herdr"), nor inside Neovim.
 func CleanEnv() []string {
-	var out []string
-	for _, e := range os.Environ() {
+	return Clean(os.Environ())
+}
+
+// Clean filters an environment as CleanEnv does.
+func Clean(env []string) []string {
+	out := env[:0:0]
+	for _, e := range env {
 		if strings.HasPrefix(e, "HERDR_") {
+			continue
+		}
+		if k, _, ok := strings.Cut(e, "="); ok && neovimVars[k] {
 			continue
 		}
 		out = append(out, e)
@@ -134,6 +159,77 @@ func shellJoin(argv []string) string {
 		parts[i] = "'" + strings.ReplaceAll(a, "'", `'\''`) + "'"
 	}
 	return strings.Join(parts, " ")
+}
+
+// ghosttyInstances returns pids of Ghostty instances launched with our title.
+func ghosttyInstances(title string) []int {
+	out, err := exec.Command("pgrep", "-f", "ghostty --title="+title).Output()
+	if err != nil {
+		return nil
+	}
+	var pids []int
+	for _, f := range strings.Fields(string(out)) {
+		if pid, err := strconv.Atoi(f); err == nil {
+			pids = append(pids, pid)
+		}
+	}
+	return pids
+}
+
+// children lists (pid, args) of a process's direct children.
+func children(pid int) [][2]string {
+	out, err := exec.Command("ps", "-axo", "pid=,ppid=,args=").Output()
+	if err != nil {
+		return nil
+	}
+	var kids [][2]string
+	want := strconv.Itoa(pid)
+	for _, line := range strings.Split(string(out), "\n") {
+		f := strings.Fields(line)
+		if len(f) < 3 || f[1] != want {
+			continue
+		}
+		kids = append(kids, [2]string{f[0], strings.Join(f[2:], " ")})
+	}
+	return kids
+}
+
+// reapOrphanInstances kills Ghostty instances of ours that have no surfaces
+// left (their command exited) and waits briefly so the next launch is clean.
+func reapOrphanInstances(title string) {
+	killed := false
+	for _, pid := range ghosttyInstances(title) {
+		if len(children(pid)) == 0 {
+			_ = exec.Command("kill", "-9", strconv.Itoa(pid)).Run()
+			killed = true
+		}
+	}
+	if killed {
+		time.Sleep(1500 * time.Millisecond)
+	}
+}
+
+// isDefaultShell recognises Ghostty's own login-shell surface command.
+func isDefaultShell(args string) bool {
+	return strings.Contains(args, "--noprofile --norc -c exec -l") || strings.HasSuffix(args, "-c exec -l "+os.Getenv("SHELL"))
+}
+
+// PruneDefaultShells closes default-shell surfaces that appear in our
+// instance beside the -e command, by ending their login process. Safe to
+// call from the launched program itself (it only touches instances with
+// title, and never its own command surface).
+func PruneDefaultShells(title string, d time.Duration) {
+	deadline := time.Now().Add(d)
+	for time.Now().Before(deadline) {
+		for _, inst := range ghosttyInstances(title) {
+			for _, k := range children(inst) {
+				if isDefaultShell(k[1]) {
+					_ = exec.Command("kill", "-HUP", k[0]).Run()
+				}
+			}
+		}
+		time.Sleep(400 * time.Millisecond)
+	}
 }
 
 // Focus brings the terminal window hosting pid to the front (macOS only:
@@ -246,6 +342,15 @@ func OpenHerdrClient(bin, session string, o Options) (int, error) {
 		time.Sleep(150 * time.Millisecond)
 	}
 	return 0, errors.New("herdr window launched but no client process appeared")
+}
+
+// WindowTitle is the title the sidecar uses for its own window.
+func WindowTitle(session string) string {
+	t := "herd sidecar"
+	if session != "" {
+		t += " · " + session
+	}
+	return t
 }
 
 // Alive reports whether a process still exists.

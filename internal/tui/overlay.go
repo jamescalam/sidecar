@@ -161,8 +161,8 @@ func (m *Model) helpBox() string {
 		{"] / [", "next / prev workspace"},
 		{"1-9", "jump to workspace"},
 		{"h / l", "collapse / expand workspace"},
-		{"enter", "show in the herdr window · fold a workspace"},
-		{"enter ×2", "…and bring that window to the front"},
+		{"enter", "open the chat in the herdr window (and go there)"},
+		{"", "on a workspace row: fold / unfold"},
 		{"H", "open / focus the herdr window"},
 		{"A", "attach here (hand this window to herdr)"},
 		{"f", "focus a workspace in herdr"},
@@ -182,13 +182,15 @@ func (m *Model) helpBox() string {
 		{"tab", "cycle panels"},
 		{"t", "shell for the active workspace"},
 		{"ctrl+\\", "leave the shell panel"},
+		{"wheel", "scroll shell history (shift+↑/↓ too)"},
+		{"drag", "select in the shell → copied, cleaned"},
 		{"i / b / L", "inbox / artifacts / activity"},
 		{"N", "jump to nvim's workspace"},
 		{"R", "refresh snapshot"},
 		{"S", "start herdr server"},
+		{"ctrl+r", "reload layout config"},
 		{"?", "this help"},
 		{"q", "quit"},
-		{"", ""},
 	})
 	body := lipgloss.JoinHorizontal(lipgloss.Top, left, "    ", right)
 	foot := "\n" + stDimmer.Render("after A: detach with herdr's own chord (default ctrl+b q)")

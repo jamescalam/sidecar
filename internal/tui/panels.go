@@ -90,7 +90,8 @@ func (m *Model) syncTerm() {
 	if ws == "" || dir == "" {
 		return
 	}
-	w, h := m.geom.termW, m.geom.termH
+	r, _ := m.geom.rect("shell")
+	w, h := r.W, r.H
 	if w < 10 || h < 3 {
 		w, h = 80, 24
 	}
@@ -137,7 +138,10 @@ func (m *Model) termView(w, h int) string {
 	if sess.Exited() {
 		title += stWarn.Render("  exited · t restarts")
 	}
-	lines := sess.Lines(focused)
+	if off := sess.Offset(); off > 0 {
+		title += stWarn.Render(fmt.Sprintf("  ↑%d", off))
+	}
+	lines := sess.Lines(focused, m.termSel)
 	for i, l := range lines {
 		lines[i] = truncate(l, innerW)
 	}

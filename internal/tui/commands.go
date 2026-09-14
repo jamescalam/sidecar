@@ -11,6 +11,7 @@ import (
 
 	tea "github.com/charmbracelet/bubbletea"
 
+	"github.com/jamescalam/neo-herd-sidecar/internal/gitinfo"
 	"github.com/jamescalam/neo-herd-sidecar/internal/herdr"
 	"github.com/jamescalam/neo-herd-sidecar/internal/launch"
 	"github.com/jamescalam/neo-herd-sidecar/internal/presence"
@@ -62,6 +63,9 @@ type agentStartedMsg struct {
 	pane string
 	name string
 	err  error
+	// set when the agent was started in a workspace auto-created for Neovim
+	autoRoot  string
+	autoLabel string
 }
 
 // ── Pumps ────────────────────────────────────────────────────────────────────
@@ -306,6 +310,31 @@ func (m *Model) newWorkspaceCmd(dir, kind, name string) tea.Cmd {
 			return agentStartedMsg{err: errors.New("workspace create returned no root pane")}
 		}
 		return startAgentWithRetry(ctx, c, pane, kind, name)
+	}
+}
+
+// autoWorkspaceCmd creates a workspace for a Neovim project root and starts
+// an agent in its root pane. The root must be a git worktree top level.
+func (m *Model) autoWorkspaceCmd(root, kind, name string) tea.Cmd {
+	c := m.client
+	return func() tea.Msg {
+		ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
+		defer cancel()
+		top, ok := gitinfo.IsRepo(ctx, root)
+		if !ok || top != root {
+			return agentStartedMsg{err: fmt.Errorf("%s is not a git project root", root), autoRoot: root}
+		}
+		wsID, _, pane, err := c.CreateWorkspace(ctx, root, true)
+		if err != nil {
+			return agentStartedMsg{err: fmt.Errorf("workspace create: %w", err), autoRoot: root}
+		}
+		if pane == "" {
+			return agentStartedMsg{err: errors.New("workspace create returned no root pane"), autoRoot: root}
+		}
+		msg := startAgentWithRetry(ctx, c, pane, kind, name).(agentStartedMsg)
+		msg.autoRoot = root
+		msg.autoLabel = wsID
+		return msg
 	}
 }
 

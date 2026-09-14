@@ -136,6 +136,12 @@ func TestWorkspaceForDir(t *testing.T) {
 	if m.Nvim.Workspace != "w2" {
 		t.Fatalf("sticky match lost: %q", m.Nvim.Workspace)
 	}
+	// Moving to a different project is never sticky.
+	m.SetNvim(NvimView{Connected: true, Root: "/Users/me/code/brand-new", Cwd: "/Users/me/code/brand-new"})
+	if m.Nvim.Workspace != "" {
+		t.Fatalf("a new project must not inherit the previous match: %q", m.Nvim.Workspace)
+	}
+	m.SetNvim(NvimView{Connected: true, Cwd: "/Users/me/code/acta/x"})
 	m.ApplyEvent(ev("workspace_closed", map[string]any{"type": "workspace_closed", "workspace_id": "w2"}))
 	if m.Nvim.Workspace != "" {
 		t.Fatalf("match must clear when the workspace closes: %q", m.Nvim.Workspace)

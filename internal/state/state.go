@@ -650,22 +650,28 @@ func (m *Model) Find(target string) *PaneState {
 
 // ── Neovim + cwd matching ────────────────────────────────────────────────────
 
-// SetNvim records Neovim's view and re-matches its workspace.
+// SetNvim records Neovim's view and re-matches its workspace. A match is only
+// sticky while Neovim stays in the same place; moving to another directory
+// always re-matches from scratch (so a brand-new project can be detected).
 func (m *Model) SetNvim(v NvimView) {
 	prevWS := m.Nvim.Workspace
+	moved := v.Root != m.Nvim.Root || v.Cwd != m.Nvim.Cwd
 	v.Updated = m.now()
 	if v.Since.IsZero() {
 		v.Since = m.Nvim.Since
 	}
 	v.Workspace, v.Confidence = m.Nvim.Workspace, m.Nvim.Confidence
 	m.Nvim = v
-	m.rematchNvim()
+	m.rematch(!moved)
 	if m.Nvim.Workspace != prevWS && m.Nvim.Workspace != "" {
 		m.Log(LevelNvim, "nvim is in "+m.WorkspaceLabel(m.Nvim.Workspace), "", m.Nvim.Workspace)
 	}
 }
 
-func (m *Model) rematchNvim() {
+// rematchNvim re-matches after a topology change (sticky).
+func (m *Model) rematchNvim() { m.rematch(true) }
+
+func (m *Model) rematch(sticky bool) {
 	if m.Nvim.Cwd == "" && m.Nvim.Root == "" {
 		m.Nvim.Workspace, m.Nvim.Confidence = "", 0
 		return
@@ -674,7 +680,7 @@ func (m *Model) rematchNvim() {
 	// Pane directories move as shells cd around; when nothing matches any
 	// more, keep the previous match while that workspace still exists rather
 	// than flapping.
-	if id == "" && m.Nvim.Workspace != "" {
+	if sticky && id == "" && m.Nvim.Workspace != "" {
 		if _, ok := m.Workspace(m.Nvim.Workspace); ok {
 			return
 		}

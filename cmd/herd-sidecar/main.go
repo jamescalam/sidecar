@@ -18,6 +18,7 @@ import (
 
 	tea "github.com/charmbracelet/bubbletea"
 
+	"github.com/jamescalam/neo-herd-sidecar/internal/config"
 	"github.com/jamescalam/neo-herd-sidecar/internal/herdr"
 	"github.com/jamescalam/neo-herd-sidecar/internal/launch"
 	"github.com/jamescalam/neo-herd-sidecar/internal/presence"
@@ -33,7 +34,9 @@ func usage() {
 
 Usage:
   herd-sidecar [tui] [--session S] [--socket P] [--cwd-sync focus|reorder|both|off]
-                     [--herdr-window auto|on|off] [--no-shell] [--no-mouse]
+                     [--herdr-window auto|on|off] [--auto-workspace=false] [--agent claude]
+                     [--no-shell] [--no-mouse] [--config FILE]
+  herd-sidecar config [--print | --path]       show the layout config in use / the default
   herd-sidecar open   [--session S] [--terminal ghostty|kitty|wezterm|alacritty|"<cmd {cmd}>"]
   herd-sidecar presence [--session S] [--json] [--wait SECONDS]
   herd-sidecar focus-cwd DIR [--session S] [--mode focus|reorder|both]
@@ -70,6 +73,8 @@ func main() {
 		code = runSend(args)
 	case "attach", "select", "focus", "herdr", "quit", "refresh":
 		code = runForward(cmd, args)
+	case "config":
+		code = runConfig(args)
 	case "version", "--version", "-V":
 		fmt.Println("herd-sidecar", version)
 	case "help", "--help", "-h":
@@ -105,7 +110,15 @@ func runTUI(args []string) int {
 	herdrWin := fs.String("herdr-window", "auto", "herdr client window: auto (open one if none runs) | on | off")
 	terminal := fs.String("terminal", "", "terminal for windows the sidecar opens (default: Ghostty on macOS)")
 	noShell := fs.Bool("no-shell", false, "hide the shell panel (one shell per workspace)")
+	autoWS := fs.Bool("auto-workspace", true, "create a workspace + agent when nvim opens a git project without one")
+	agentKind := fs.String("agent", "claude", "agent kind for workspaces the sidecar creates")
+	cfgPath := fs.String("config", "", "layout config (default: $"+config.EnvConfig+", else ~/.config/"+config.AppName+"/config.toml)")
 	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	ui, err := config.Load(config.Path(*cfgPath))
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "herd-sidecar: config:", err)
 		return 2
 	}
 	switch *herdrWin {
@@ -124,6 +137,7 @@ func runTUI(args []string) int {
 		Session: c.session, Socket: c.socket, HerdrBin: c.herdr, CwdSync: *cwdSync,
 		Presence: !*noPresence, ShowShells: *shells, Version: version,
 		HerdrWindow: *herdrWin, Terminal: *terminal, Shell: !*noShell,
+		AutoWorkspace: *autoWS, AgentKind: *agentKind, UI: ui,
 	})
 	opts := []tea.ProgramOption{tea.WithAltScreen()}
 	if !*noMouse {
@@ -148,6 +162,42 @@ func runTUI(args []string) int {
 	return 0
 }
 
+// runConfig reports which layout config is in use, validates it, or prints
+// the built-in default to start a file from.
+func runConfig(args []string) int {
+	fs := flag.NewFlagSet("config", flag.ContinueOnError)
+	print := fs.Bool("print", false, "print the built-in default config (copy it to start your own)")
+	path := fs.Bool("path", false, "print the config file path in use")
+	file := fs.String("config", "", "config file to check (default: the one the tui would load)")
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	p := config.Path(*file)
+	switch {
+	case *print:
+		fmt.Print(config.DefaultTOML)
+	case *path:
+		fmt.Println(p)
+	default:
+		c, err := config.Load(p)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "invalid:", err)
+			return 1
+		}
+		if !c.FromFile {
+			fmt.Printf("%s: not found — using the built-in layout (`herd-sidecar config --print > %s` to start one)\n", p, p)
+			return 0
+		}
+		leaves := c.Tree.Leaves(c.Tree.Root)
+		fmt.Printf("%s: ok — root %s: %s", p, c.Tree.Root, strings.Join(leaves, " "))
+		for _, v := range c.Tree.When {
+			fmt.Printf("; %s: %s", v.Root, strings.Join(c.Tree.Leaves(v.Root), " "))
+		}
+		fmt.Println()
+	}
+	return 0
+}
+
 func runOpen(args []string) int {
 	fs := flag.NewFlagSet("open", flag.ContinueOnError)
 	var c common
@@ -155,6 +205,8 @@ func runOpen(args []string) int {
 	term := fs.String("terminal", "", "terminal to open the window in")
 	cwdSync := fs.String("cwd-sync", "", "passed through to the tui")
 	herdrWin := fs.String("herdr-window", "", "passed through to the tui (auto | on | off)")
+	autoWS := fs.String("auto-workspace", "", "passed through to the tui (true | false)")
+	agentKind := fs.String("agent", "", "passed through to the tui")
 	focusOnly := fs.Bool("focus", true, "bring an already-open sidecar to the front instead of opening another")
 	if err := fs.Parse(args); err != nil {
 		return 2
@@ -190,25 +242,36 @@ func runOpen(args []string) int {
 	if *term != "" {
 		argv = append(argv, "--terminal", *term)
 	}
-	title := "herd sidecar"
-	if c.session != "" {
-		title += " · " + c.session
+	if *autoWS != "" {
+		argv = append(argv, "--auto-workspace="+*autoWS)
 	}
-	if err := launch.Open(argv, launch.Options{Terminal: *term, Title: title}); err != nil {
-		fmt.Fprintln(os.Stderr, "open:", err)
-		return 1
+	if *agentKind != "" {
+		argv = append(argv, "--agent", *agentKind)
 	}
-	// Wait briefly so callers can tell whether it came up.
-	deadline := time.Now().Add(6 * time.Second)
-	for time.Now().Before(deadline) {
-		if info, running := presence.Status(c.session); running {
-			fmt.Printf("sidecar open (pid %d)\n", info.PID)
-			return 0
+	title := launch.WindowTitle(c.session)
+	// Launch, then wait for the presence socket. A terminal instance that is
+	// still shutting down can swallow a launch (no surface appears), so one
+	// retry is worth it before reporting failure.
+	for attempt := 1; attempt <= 2; attempt++ {
+		if err := launch.Open(argv, launch.Options{Terminal: *term, Title: title}); err != nil {
+			fmt.Fprintln(os.Stderr, "open:", err)
+			return 1
 		}
-		time.Sleep(200 * time.Millisecond)
+		deadline := time.Now().Add(7 * time.Second)
+		for time.Now().Before(deadline) {
+			if info, running := presence.Status(c.session); running {
+				time.Sleep(1500 * time.Millisecond) // let the surface pruner finish
+				fmt.Printf("sidecar open (pid %d)\n", info.PID)
+				return 0
+			}
+			time.Sleep(200 * time.Millisecond)
+		}
+		if attempt == 1 {
+			fmt.Fprintln(os.Stderr, "sidecar did not answer; launching again")
+		}
 	}
-	fmt.Println("sidecar launched (not yet answering)")
-	return 0
+	fmt.Fprintln(os.Stderr, "sidecar launched twice but never answered on its presence socket")
+	return 1
 }
 
 func runPresence(args []string) int {
